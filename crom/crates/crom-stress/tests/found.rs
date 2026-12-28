@@ -75,8 +75,14 @@ fn in_small_tmpfs(script: &str) -> Option<String> {
         println!("skipped: no mount namespaces for the user here (unshare -rm)");
         return None;
     }
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("found-tmpfs-{}", std::process::id()));
+    // One directory per call: two tests that shared one (by the pid) removed it under each
+    // other, which unmounts the other's tmpfs; its program then made the directory again on
+    // the disk and filled it (200 GB in 60 s, until its timeout).
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("found-tmpfs-{}-{call}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    // What fills it is bounded too, whatever happens to the mount (FILL).
     let full = format!("mount -t tmpfs -o size=1m,mode=1777 crom-found \"$M\" && {script}");
     let out = Command::new("timeout")
         .args(["-s", "KILL", "60", "unshare", "--user", "--map-root-user", "--mount", "--", "sh", "-c", &full])
@@ -92,6 +98,9 @@ fn in_small_tmpfs(script: &str) -> Option<String> {
     Some(format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
 }
 
+// Fills the tmpfs of 1 MiB: twice its size at most, never more, should it not be there.
+const FILL: &str = "head -c 2097152 /dev/zero > \"$M/rest\" 2>/dev/null";
+
 // A hog of one topic as the bench starts it, in domain `$M/<domain>`, its log in `$M/log`.
 fn hog(domain: &str) -> String {
     let args = r#"{"most":1,"readers":true,"port":{"size":1024,"capacity":1024,"fixed":true},"name":"h","log":"/dev/null","life":20}"#;
@@ -105,7 +114,7 @@ fn hog(domain: &str) -> String {
 // made by `clock::open` (its length was right) and read by `ClockReader::open`: SIGBUS.
 #[test]
 fn a_component_made_while_shared_memory_is_full_is_refused_not_killed() {
-    let script = format!("cat /dev/zero > \"$M/rest\" 2>/dev/null; {}", hog("new"));
+    let script = format!("{FILL}; {}", hog("new"));
     let Some(out) = in_small_tmpfs(&script) else { return };
     // 135: killed by SIGBUS (128 + 7).
     assert!(out.contains("status 0"), "the component must be refused with an error, not killed: {out}");
@@ -119,11 +128,7 @@ fn a_component_made_while_shared_memory_is_full_is_refused_not_killed() {
 #[test]
 fn an_output_refused_for_want_of_shared_memory_leaves_no_file() {
     // The domain made while there is room; then full; then an output refused.
-    let script = format!(
-        "{} && cat /dev/zero > \"$M/rest\" 2>/dev/null; {}; ls -A \"$M/d\" | grep -c '\\.reg$' | sed 's/^/left /'",
-        hog("d"),
-        hog("d")
-    );
+    let script = format!("{} && {FILL}; {}; ls -A \"$M/d\" | grep -c '\\.reg$' | sed 's/^/left /'", hog("d"), hog("d"));
     let Some(out) = in_small_tmpfs(&script) else { return };
     assert!(out.contains("left 0"), "nothing of a refused output may be left: {out}");
 }

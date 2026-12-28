@@ -15,7 +15,7 @@
 //! A run of several components (D-161): the calling thread drives the life cycle of each
 //! one, from the state it says and with its own code for the transitions.
 
-use crom::{Chain, Component, Domain, Error, Schedule, State, Stop, Transition, TRANSITION_OK};
+use crom::{Begin, Chain, Component, Cycle, Domain, Error, Schedule, State, Stop, Transition, TRANSITION_OK};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -198,6 +198,72 @@ fn a_component_starts_in_the_state_it_says() {
         wait_for("the camera once activated", || grabbed.load(Ordering::SeqCst) > 5);
         stop.store(true, Ordering::SeqCst);
         run.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_run_that_starts_a_component_inactive_runs_no_step_on_the_state_an_earlier_run_left() {
+    let t = TestDomain::new();
+    let camera = t.component("camera");
+    // A first run leaves it active.
+    let (first, stopped) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(true)));
+    crom::run(&[&camera], vec![counting(&camera, "grab", &first, &stopped)], vec![]).unwrap();
+    assert_eq!(camera.state(), State::Active);
+    // The next starts it inactive: its deactivation takes a while, and no step runs on the
+    // state the first run left, in it or before it, whichever thread comes first.
+    camera.start_in(State::Inactive);
+    camera.on_transition(|transition| {
+        if transition == Transition::Deactivate {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    });
+    let (grabbed, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+    let grab = counting(&camera, "grab", &grabbed, &stop);
+    std::thread::scope(|s| {
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
+        let camera = &camera;
+        let run = s.spawn(move || crom::run(&[camera], vec![grab], vec![]));
+        wait_for("the camera inactive", || t.state_of("/camera") == Some(State::Inactive));
+        assert_eq!(grabbed.load(Ordering::SeqCst), 0, "a step ran before the camera was taken to inactive");
+        assert_eq!(t.ask("/camera", Transition::Activate), TRANSITION_OK);
+        wait_for("the camera once activated", || grabbed.load(Ordering::SeqCst) > 2);
+        stop.store(true, Ordering::SeqCst);
+        run.join().unwrap().unwrap();
+    });
+}
+
+// The threads of a run go before its driver makes its first transition: a step of one of them
+// that came first entered on the state the run before left (active) although this run starts the
+// component inactive. Here the driver is made and never drives, so the order is certain.
+#[test]
+fn no_step_enters_until_the_driver_of_the_run_took_its_component_to_its_starting_state() {
+    let t = TestDomain::new();
+    let camera = t.component("camera");
+    let (first, stopped) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(true)));
+    crom::run(&[&camera], vec![counting(&camera, "grab", &first, &stopped)], vec![]).unwrap();
+    assert_eq!(camera.state(), State::Active);
+    let driver = Cycle::for_component(&camera, every(10).start_in(State::Inactive)).unwrap();
+    let stepped = Arc::new(AtomicBool::new(false));
+    std::thread::scope(|s| {
+        let (camera, told) = (&camera, stepped.clone());
+        let grab = s.spawn(move || {
+            let mut cycle = Cycle::for_component_as(camera, "grab", every(1)).unwrap();
+            let deadline = Instant::now() + LONG;
+            while Instant::now() < deadline {
+                if let Begin::Step(_) = cycle.begin(&mut ()).unwrap() {
+                    told.store(true, Ordering::SeqCst);
+                    cycle.end(&mut ());
+                    return;
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!stepped.load(Ordering::SeqCst), "a step entered before the run took the camera to inactive");
+        // Without a run that drives it, it is where it is: active, and its steps go.
+        drop(driver);
+        wait_for("the step once nothing drives it", || stepped.load(Ordering::SeqCst));
+        grab.join().unwrap();
     });
 }
 

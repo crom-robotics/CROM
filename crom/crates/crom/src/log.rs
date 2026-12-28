@@ -84,12 +84,16 @@ pub const MAX_LOG_TEXT: usize = 1000;
 ///
 /// A message goes to the standard error of the program, in the format of ROS 2, and to
 /// `/rosout`. Logging never fails the component: if `/rosout` cannot be opened (its type
-/// is not installed, say) the console still gets everything. Building and publishing a
-/// message allocates: it is not for a step that runs in real time.
+/// is not installed, say) the console still gets everything. In a step, also a real-time
+/// one, it never waits, never allocates and makes no system call: the line goes into the
+/// queue of the console of the process, which a thread of CROM writes (D-186). In a step,
+/// say things with it: never with `eprintln!`/`println!`, which wait for the console.
 #[derive(Debug)]
 pub struct Logger {
     name: String,
     out: Option<Out<Log>>,
+    // The message of /rosout, made once and filled in place: saying something allocates nothing.
+    message: Log,
     level: Level,
     console: bool,
     // The clock of the domain, where it could be opened.
@@ -131,16 +135,6 @@ fn fitted(text: &str) -> &str {
         end -= 1;
     }
     &text[..end]
-}
-
-/// The one rule for the text of a message, for every language: a NUL becomes a space (it
-/// would cut the text short for whoever reads it). Copies only when there is one.
-pub(crate) fn shown(text: &str) -> std::borrow::Cow<'_, str> {
-    if text.contains('\0') {
-        std::borrow::Cow::Owned(text.replace('\0', " "))
-    } else {
-        std::borrow::Cow::Borrowed(text)
-    }
 }
 
 impl<S: Source> Component<S> {
@@ -198,7 +192,17 @@ impl<S: Source> Component<S> {
         let level = std::env::var("CROM_LOG_LEVEL").ok().and_then(|l| Level::from_name(&l)).unwrap_or(Level::Info);
         let clock = Some(self.clock().clone());
         let teller = crate::report::Teller::of(self.domain());
-        Logger { name: logger_name(self.namespace(), self.name()), out, level, console: true, clock, teller }
+        let name = logger_name(self.namespace(), self.name());
+        let message = Log {
+            stamp_ns: 0,
+            level: 0,
+            name: name.clone(),
+            msg: String::with_capacity(MAX_LOG_TEXT),
+            file: String::new(),
+            function: String::new(),
+            line: 0,
+        };
+        Logger { name, out, message, level, console: true, clock, teller }
     }
 }
 
@@ -231,7 +235,23 @@ impl Logger {
     /// Says the text given as bytes, from another language: what is not UTF-8 shows as
     /// U+FFFD. Saying something never fails because of what it says.
     pub fn log_bytes(&mut self, level: Level, text: &[u8]) -> bool {
-        level >= self.level && self.log(level, &String::from_utf8_lossy(text))
+        if level < self.level {
+            return false;
+        }
+        if let Ok(text) = std::str::from_utf8(text) {
+            return self.log(level, text);
+        }
+        // Mended in a buffer of its own, without allocating.
+        let mut mended = crate::report::Line::new();
+        let mut rest = text;
+        while let Err(e) = std::str::from_utf8(rest) {
+            let (good, bad) = rest.split_at(e.valid_up_to());
+            let good = std::str::from_utf8(good).unwrap_or_default();
+            let _ = std::fmt::Write::write_fmt(&mut mended, format_args!("{good}\u{FFFD}"));
+            rest = &bad[e.error_len().unwrap_or(bad.len())..];
+        }
+        let _ = std::fmt::Write::write_str(&mut mended, std::str::from_utf8(rest).unwrap_or_default());
+        self.log(level, mended.as_str())
     }
 
     /// A message of the given level. Returns whether it was let through.
@@ -240,23 +260,27 @@ impl Logger {
             return false;
         }
         let stamp_ns = self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanoseconds());
-        let text = &*shown(text);
+        // The one rule for its text, without copying unless it has a NUL: a space instead.
+        let clean = text.contains('\0').then(|| {
+            let mut line = crate::report::Line::new();
+            for (i, part) in text.split('\0').enumerate() {
+                let space = if i == 0 { "" } else { " " };
+                let _ = std::fmt::Write::write_fmt(&mut line, format_args!("{space}{part}"));
+            }
+            line
+        });
+        let text = clean.as_ref().map_or(text, crate::report::Line::as_str);
         if self.console {
             self.teller.tell(crate::blackbox::Kind::Log, level, &self.name, stamp_ns, text);
         } else {
             self.teller.keep(crate::blackbox::Kind::Log, level, &self.name, text);
         }
         if let Some(out) = &mut self.out {
-            let message = Log {
-                stamp_ns,
-                level: level as u8,
-                name: self.name.clone(),
-                msg: fitted(text).to_owned(),
-                file: String::new(),
-                function: String::new(),
-                line: 0,
-            };
-            let _ = out.set(&message);
+            self.message.stamp_ns = stamp_ns;
+            self.message.level = level as u8;
+            self.message.msg.clear();
+            self.message.msg.push_str(fitted(text));
+            let _ = out.set(&self.message);
         }
         true
     }

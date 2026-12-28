@@ -2697,7 +2697,7 @@ A component with real-time work and slow work (a localizer that predicts at 50 H
 1. **An activity** is one way a component executes, with its own requirements: `component.activity("predict", Schedule::every(20ms).deadline(5ms).realtime(...).cpu(2))`. It is the named cycle of D-64 (same `/comp:activity` name, same status page), which additionally **owns its ports** and whose **thread is CROM's**. `component.run(...)` is a component with one activity; the simple case does not change.
 2. **Ports belong to an activity**: inputs, outputs, servers, clients, actions and TF connected through the activity are its own; anything connected from the component belongs to its main activity. Consequences: a real-time activity fixes its outputs and defers discovery of its inputs in every language, because the core knows which they are; **one writer, one thread**: writing an output, answering a service or publishing feedback from another activity is `Error::Activity` (`CROM_ERR_ACTIVITY` = 15), at the cost of one thread-local read and one comparison; a freshness contract holds back only its own activity; and `crom check` knows exactly what each activity reads.
 3. **CROM creates, prioritises and stops the threads.** `crom::run(component, activities)` starts one thread per activity or loop. Priority is derived from the deadline if real time. Signals are handled in the calling thread; the first activity that ends, or the first error, stops all in order (`Stop::Together`, `CROM_STOP_TOGETHER` = 6), and there is one report per activity. **Nobody writes `std::thread`.**
-4. **One life cycle per component, with a barrier.** Transitions and parameter changes run outside the steps of **all** activities of the component and of its followers (D-68), in the thread that called `crom::run`, which is not real time. A pending transition makes each activity, when it begins a cycle, **withhold** that cycle (counted as withheld, never as held: D-182) instead of waiting; the driver waits until no activity is inside its step (with a warning at 1 s), runs the transition or applies the parameters, and releases. **A real-time activity never waits for a transition.** A transition requested from inside a step is left pending and executed afterwards.
+4. **One life cycle per component, with a barrier.** Transitions and parameter changes run outside the steps of **all** activities of the component and of its followers (D-68), in the thread that called `crom::run`, which is not real time. A pending transition makes each activity, when it begins a cycle, **withhold** that cycle (counted as withheld, never as held: D-182) instead of waiting; the driver waits until no activity is inside its step (with a warning at 1 s), runs the transition or applies the parameters, and releases. Going active, it releases before the component is seen active: a cycle that looks in between finds it inactive, so no cycle is withheld by the activation that starts it (a withheld cycle counts in `max_cycles`). **A real-time activity never waits for a transition.** A transition requested from inside a step is left pending and executed afterwards.
 5. **Loops across components.** `crom::Loop rt("rt", schedule); rt.add(localizer.activity("predict")).add(controller.activity("compute"));` runs those activities in order in one thread. This is what `Sequence` was; a `Loop` is a `Sequence` with a name and its schedule that the run executes in a CROM thread, with the barrier and the joint stop. An activity with its own rate inside a loop is a stage with `.hz()`. The loop's wait does the between-cycles work of all its activities.
 6. **Cooperation between activities** without locks: `Shared` and `Mailbox` (section 8.8), and `Guarded` for large state (D-98).
 7. **Visibility**: the self-description (`--crom-describe`) lists activities with their schedule and ports (`owns`, `loop`); `crom ps` shows their role; `crom check` judges each activity's rate against its loop and warns precisely about real-time readers of elastic writers.
@@ -4277,7 +4277,7 @@ dangle); `crom::run` that took no container; stamps of messages that needed
   activity with ports (owned twice, nothing that wakes it) are made when the run takes it.
 - **A report says what ran.** `RunReport::name` (core), `crom_run_report_t.name` (a NUL-
   terminated buffer of `CROM_RUN_REPORT_NAME_SIZE`, additive in 1.14), and every binding:
-  `/ns/component:activity` (`/talker:talker` for the schedule of a component), `/component:chain.name` for a
+  `/ns/component:activity` (`/talker` for the schedule of a component: its one cycle, 8.31), `/component:chain.name` for a
   chain.
 - **One origin per run, offsets from it.** The threads of a run are let go together
   (D-168); that instant is the origin every periodic activity and chain of the run counts
@@ -4435,6 +4435,19 @@ once (it is what takes its component there). Tests:
 `first_instant.rs` (3000 of 3000 in release, 300 per battery run: before, 5 to 15 of 300 failed),
 and a chain of an active and an inactive component that begins with the first.
 
+**The state an earlier run left** (found with crom_py
+`test_the_process_starts_where_it_says` under load: the process left active by a run before,
+started inactive by the next, ran one step that nobody activated). The threads of a run go
+before its driver makes its first transition, and a component keeps between runs the state the
+last one left: a step that came first entered on that state, and `reached` counted the
+activations of earlier runs. The driver of a run now says, when it takes the component
+(`lead_life`, before the threads go), that it is still taking it to its starting state
+(`Life::set_starting`, only when it has transitions to make); until it got there, gave up (a
+transition refused or failed) or ended, no step of the component enters (`Life::enter_step`)
+and no chain of the run begins (`reached`), whatever its state says. Test:
+`run_components.rs::no_step_enters_until_the_driver_of_the_run_took_its_component_to_its_starting_state`
+(the driver made and never driving: the order certain; failed every time before).
+
 ### 8.35 Requests are served as they come (D-181)
 
 **What.** Rule 5 of 8.23 changes for requests. A step woken by the requests to its servers
@@ -4484,6 +4497,32 @@ client waited proves nothing), and the contract without
 said before `on_request`); C++, Python and Ada the same (Ada T67 without `At_Most`, T79 with it); TypeScript
 an activity of a 30 s clock on requests; `crom check` UNKNOWN for a step on requests without
 a least gap (`a_step_on_requests_without_at_most_is_not_proven`).
+
+### 8.36 A real-time thread opens no file (D-187)
+
+**Status.** Implemented and accepted (fmrico 2026-12-28): found and fixed while closing a
+failing test, before it was shown.
+
+**The problem.** `a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late` (a cycle
+of 1 kHz at priority 80 while a process of 2000 topics and writers that are replaced every
+300 ms make and remove files in the domain) had late cycles under load, up to 18 ms, which the
+warning of D-184 said were "woken late (the kernel)". Sampled from a real-time thread on
+another processor, the cycle's thread was 18.2 ms in state D at `open_last_lookups`, and `strace`
+showed the one file call it made while running: the open of the beat of the daemon
+(`.lifelines.watch`, Aud-9), tried every 2 s while no daemon is there. An open looks the name
+up in the directory of the domain, and waits for it while any process that makes or removes a
+file there holds it (the bench opens `.epoch` to create it thousands of times); that process,
+of no real time, ran late on a loaded machine, and the real-time thread waited for it.
+
+**Decision.** Nothing a real-time cycle does between its cycles looks a name up in the file
+system. Where it must find a file later, the discoverer of its process looks for it, as it does
+for the writers of real-time inputs (D-170): a cycle that declares real time and did not find
+the beat when it was made leaves the beat to a job of the discoverer (`BeatLooker`), which tries
+every 2 s as the cycle did and hands what it opened over (`exchange::Published`): the cycle
+reads it with a load. Cycles of no real time still open it themselves. If the discoverer
+cannot be joined, the cycle looks itself, as before.
+
+**Tests.** The test above, 10 times under 28 busy loops on the same processors.
 
 ## 9. The life cycle
 
@@ -7291,10 +7330,14 @@ viewer.
 - Formatting idioms belong to each language. What is accepted, how it is truncated and how it
   is limited belong to the core (see D-88).
 
-**Status.** Partly implemented. Missing: a real-time-safe path (the step writes only the
-arguments into a lock-free buffer and a non-real-time thread composes the text; today logging
-allocates), changing the level through the ROS 2 logging services, and sinks to a file and to
-journald.
+In a step, logging never waits, allocates nothing and makes no system call: the line is
+composed in a fixed buffer and goes into the queue of the console of the process, which a thread
+of CROM writes (D-186). The API of every language says it: in a step use CROM's logger, never
+`std::cerr`/`printf`, `print`, `Ada.Text_IO` or `console.log`, which wait for the console and
+allocate.
+
+**Status.** Implemented, with the real-time-safe console (D-186). Missing: changing the level
+through the ROS 2 logging services, and sinks to a file and to journald.
 
 ### 13.12 Time shared with ROS 2 (D-28, D-72)
 
@@ -8011,6 +8054,93 @@ same; the bench's `two_machines` judges, as now, that no message is ever read wr
 - **Confirming the cause.** The instrumentation is kept (checksums at the put, at the return
   of a loan and at the receive; the bench keeps every message read wrong, whole); in the runs
   since it was added (16 full runs, 0 messages read wrong) the corruption did not come again.
+
+### 13.23 A step never writes the console (D-186)
+
+**Status.** Accepted by fmrico (2026-12-28) and implemented; see "As implemented". Found by the
+late cycle of the EasyNav safety e2e (run `p2late`).
+
+**The problem.** A component's log line goes to the console in the thread that says it
+(`Teller::tell`: `stderr` locked and written), also inside a step, also a real-time one. A
+`write(2)` to a file or a pipe may block, and the step with it:
+- In `p2late`, `/system_node:chain.rt` took 10477 us against its 10 ms deadline once, the only
+  late cycle of the chain: its step `/sensors_node:rt` took 10.2 ms (max; 90 us mean). That step
+  had just logged `Required sensor [laser1] has no recent data` (stamped 10.4 ms before the
+  warning of the chain), with the console a file, while the launch of Gazebo loaded the disk.
+  The step says that line every second; only that one write blocked.
+- A step at 100 Hz that logs 1 KB per cycle, its console a pipe nobody reads, blocks for good
+  at the line that fills the pipe: its 300 cycles never end.
+- It was not the switch to the simulator's clock: `/clock` appeared 1.66 s later (its bridge at
+  1041.636, the warning at 1039.986), and `clock.rs`
+  `a_simulator_that_takes_over_makes_nobody_late` shows the switch, there and back, late for
+  nobody.
+
+This breaks the promise of 22 ("a component's logger does not block the step"), which 13.11
+lists as missing.
+
+**Decision.** One way to the console, in the core: every line a component says is composed in a
+fixed buffer (as now) and put in a bounded queue of the process, without locks or system calls;
+a thread of CROM (not real time, made with the first line, woken on demand, never polling)
+writes them to `stderr` in order. A full queue drops the line and counts it; the next line that
+gets in says how many were lost (`Rarely`), and `crom ps` shows the count of the process. The
+queue is drained when the process ends in order (`crom::shutdown`, the end of a run, exit), up to
+a bound, so a last line is not lost to a quick exit. `/rosout` and the black box do not change:
+they are shared memory already.
+
+**What it replaces.** The direct write in `Teller::tell`; the missing real-time-safe path of
+13.11 for the console (formatting stays where it is: the line is built in the step's thread, in
+a fixed buffer, with no allocation when it fits).
+
+**Tests.** A step that logs with its console a pipe nobody reads keeps its rate and ends its run
+(300 cycles at 100 Hz in about 3 s), with the lost lines counted and said; the system-call test
+(D-47) with a step that logs: no `write` in the step; the order of the lines of one thread kept;
+the lines said just before a quick exit reach the console; every language through `crom_log_n`.
+
+**Answered by fmrico.** 256 lines of 1 KB per process; a longer line is cut, and says so.
+
+**As implemented.**
+- `crom/src/console.rs`: the queue (a bounded queue of Vyukov whose lines are words of
+  atomics: no lock and no `unsafe`), made with the first teller of the process, off any step,
+  with its thread `crom-console`. Every console line of the core goes through it:
+  `Teller::tell` (components, cycles, reactions, the watch, guarded states, faults, clock,
+  integrity), and the warnings of inputs and of data triggers (`report::say`), which wrote
+  with `eprintln!`. Not through it: the daemon and the tools, which write their own console
+  and have no steps, and the two lines said before a process can run (`--crom-describe`
+  failing, signals that cannot be taken).
+- In a step a line only goes into the queue; the thread is woken after the step
+  (`Teller::after_step`, as the black box wakes the daemon). Elsewhere it is woken at once:
+  one `futex` wake when it sleeps (`Thread::unpark`), which never waits. A thread of CROM
+  (`crom_shm::of_crom`) or one that runs cycles goes on at once; any other thread, the
+  program's own, waits at most a second for its line to be written, as it did when it wrote
+  it itself: what it says next comes after it, and an exit does not lose it.
+- The thread writes each line on file descriptor 2 as it is then (`std::io::stderr()`, whose
+  lock only this thread takes): a program that redirects its standard error after the first
+  line (a test that captures it, as EasyNav's do) gets the next ones there, never a copy of
+  the descriptor kept from before (`log.rs`
+  `a_redirected_standard_error_gets_the_lines_said_after`).
+- A full queue: the line is lost and counted; the thread says `N console line(s) lost: the
+  console was slower than the program (D-186)` once it can. The count is
+  `crom::console::lost()` and the word `console_lost` of every status page of the process (a
+  word of its own at 1288, outside the snapshot of the cycles' words, one store per publish):
+  `crom ps` says `console lines lost: N`, `--json` `console_lost`, and pictures carry it.
+- A line too long for its 1 KB is cut where a character ends and ends with ` [cut]`
+  (`report::Line`); nothing allocates for it any more.
+- The end of a run (a cycle that goes), of a component and `on_stuck` exit wait, at most 1 s,
+  for the lines said before to be written; after a console that did not take them in time,
+  nothing waits again until it moves. A process killed, or one that exits from a thread of
+  CROM without either, loses what its queue held.
+- The logger allocates nothing in a step, `/rosout` included: its message is made once and
+  filled in place, and the text with a NUL or not UTF-8 is mended in a fixed buffer. C++ takes
+  `std::string_view` and formats `printf`-style into a fixed buffer.
+- Tests: `no_syscalls.rs` `a_step_that_logs_never_waits_for_the_console` (in a process of
+  its own whose console is a pipe nobody reads: 980 steps that log 900 bytes make no system
+  call, 679 lines lost, the same on the status page, and the run ends) and the late-cycle
+  tests (a wake instead of a write, which is a system call only when the thread of the console
+  sleeps: the lines said are no longer counted by their calls, D-184's test counts them by its
+  misses); `no_alloc.rs` `a_step_that_logs_does_not_allocate` (a
+  line, a cut one, one with a NUL and one not UTF-8, on the console and `/rosout`); `log.rs`
+  `the_console_keeps_the_order_of_a_process_and_loses_nothing_at_its_end` (fails without the
+  wait at the end of the run); `report.rs` the cut line.
 
 ## 14. Services, actions, parameters, TF and recording
 
@@ -9374,7 +9504,9 @@ The design, point by point:
    transition or stop. (Until 2026-12-25 `crom_bridge_next` waited in the libuv pool; see
    "No run in the pool of libuv" in 8.25.) JavaScript runs the step on the Node thread and answers with
    `crom_bridge_done(bridge, status)`, which does not wait (for a transition, the status
-   says whether it is accepted). The cycle thread then does `end` or `transition_done`.
+   says whether it is accepted; for a step, whether the run goes on: a step that asked to
+   stop says it with its answer, so no other step starts in between). The cycle thread then
+   does `end` or `transition_done`.
    The functions are `crom_bridge_start`, `crom_bridge_next`, `crom_bridge_done`,
    `crom_bridge_stop`, `crom_bridge_destroy`. Deadlines, lockstep, hand-overs, transitions
    and the per-cycle input snapshot are the same as in every language, because the snapshot
@@ -10965,7 +11097,9 @@ and the runtime disagreeing about the same cycle. The causes were in how CROM wa
   port accepted is what every binding shows: the `acceptance` row (D-166).
 - **Under load.** The battery runs its timing-sensitive suites again with background load
   (16.20). The load-sensitive failures seen so far were tests that assumed timing (fixed: the
-  window of missed deadlines and the schedule of `Rate` are judged on a clock of their own) or
+  window of missed deadlines and the schedule of `Rate` are judged on a clock of their own; a
+  test that a wait leaves the event loop of Node free asserts that it ran meanwhile, not how
+  often) or
   defects (fixed: a parameter was counted as changed after its answer was given, so whoever was
   answered could still read the value before).
 
@@ -14379,7 +14513,10 @@ and `crom check` verifies the declaration before anything runs (D-105).
 (D-41). Trace points are always compiled in and cost nothing when nobody reads them.
 
 **Logging that is safe in real time.** A component's logger does not block the step; its
-output reaches the console in ROS 2 format and `/rosout`.
+output reaches the console in ROS 2 format and `/rosout`. A step never writes the console: its
+lines go into a queue that a thread of CROM writes, and a slow or stuck console loses lines,
+counted, instead of holding the step (D-186). In a step, say things with CROM's logger, never
+with `std::cerr`, `printf`, `print` or `console.log`, which wait for the console and allocate.
 
 **Bounded time on the data path.** In steady state `get`, `set`, `updated` and the start of a
 cycle allocate no memory and make no system calls, which is checked in CI by counting
@@ -16107,3 +16244,5 @@ When you add a decision, add its row.
 | D-183 | 8.34 The cycles of a chain begin when its components are at work | 8.25, D-179 |
 | D-184 | 8.33 A late real-time cycle says why it was late | 8.3, 8.13, 8.22, SR-30 |
 | D-185 | 13.22 What crosses machines is checked end to end | 13.20, D-110, D-115, D-175 |
+| D-186 | 13.23 A step never writes the console | 13.11, 22, D-47 |
+| D-187 | 8.36 A real-time thread opens no file | 8.3, 8.22, D-170, D-184, Aud-9 |

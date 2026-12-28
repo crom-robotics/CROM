@@ -333,53 +333,69 @@ const alive = (pid: number) => {
   }
 };
 
-test('the real runner: a deadline that holds, whatever crom and what it started do', async () => {
-  const run = cromRunner(process.execPath, { graceMs: 200, settleMs: 200 });
-  // It ignores SIGTERM and never ends, and its child too would outlive it: the group is killed.
-  const lines: string[] = [];
-  let t = Date.now();
-  const stubborn = await run(
-    ['-e', "const c=require('child_process').spawn('sleep',['30'],{stdio:'ignore'});console.log(c.pid);process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],
-    s.dir,
-    300,
-    (l) => lines.push(l),
-  );
-  assert(Date.now() - t < 300 + 200 + 200 + 1500, `settled after ${Date.now() - t} ms`);
-  assert.equal(stubborn.timedOut, true);
-  const sleeper = Number(lines[0]);
-  assert(sleeper > 0);
-  await until('its child gone with the group', () => !alive(sleeper), 5000);
-  // Something it started in a session of its own keeps its output open: settled all the same.
-  const escaped: string[] = [];
-  t = Date.now();
-  const held = await run(
-    ['-e', "const c=require('child_process').spawn('sleep',['30'],{stdio:['ignore','inherit','inherit'],detached:true});console.log(c.pid);c.unref()"],
-    s.dir,
-    5000,
-    (l) => escaped.push(l),
-  );
-  const elapsed = Date.now() - t;
-  const left = Number(escaped[0]);
-  try {
-    assert(elapsed < 200 + 1500, `settled ${elapsed} ms after crom ended`);
-    assert.deepEqual([held.code, held.timedOut], [0, false]);
-  } finally {
-    if (left > 0) process.kill(left, 'SIGKILL');
+// The processes whose arguments hold `token` (a sleep of this test).
+const holding = (token: string) =>
+  fs.readdirSync('/proc').filter((pid) => {
+    try {
+      return /^\d+$/.test(pid) && fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(token);
+    } catch {
+      return false; // Gone, or not ours.
+    }
+  });
+const killLeft = (token: string) => {
+  for (const pid of holding(token)) {
+    try {
+      process.kill(Number(pid), 'SIGKILL');
+    } catch {
+      // Gone.
+    }
   }
-  // The same, with the deadline before crom ends: settled within it.
-  const late: string[] = [];
-  t = Date.now();
-  const both = await run(
-    ['-e', "const c=require('child_process').spawn('sleep',['30'],{stdio:['ignore','inherit','inherit'],detached:true});console.log(c.pid);process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],
-    s.dir,
-    300,
-    (l) => late.push(l),
-  );
+};
+
+// A sleep only this test starts: its argument is unique (GNU sleep takes fractions).
+const sleepToken = () => `30.${process.pid}${Math.floor(Math.random() * 1e6)}`;
+
+test('the real runner: a deadline that holds, whatever crom and what it started do', async () => {
+  const graceMs = 200;
+  const settleMs = 200;
+  const run = cromRunner('/bin/sh', { graceMs, settleMs });
+  // What the runner promises, in every outcome: the answer by the deadline (counted from the
+  // spawn) plus the grace and the settling, and nothing of the group left. On a loaded machine
+  // the child may not have reached what the case is about by then: the promise holds all the same.
+  const bound = (t: number, ms: number) => assert(Date.now() - t < ms + graceMs + settleMs + 1500, `settled after ${Date.now() - t} ms`);
+
+  // It ignores SIGTERM and never ends, and its child too would outlive it: the group is killed.
+  let token = sleepToken();
   try {
-    assert(Date.now() - t < 300 + 200 + 200 + 1500, `settled after ${Date.now() - t} ms`);
+    const t = Date.now();
+    const r = await run(['-c', `trap '' TERM; sleep ${token} & echo ready; while :; do sleep 1; done`], s.dir, 300, () => {});
+    bound(t, 300);
+    assert.equal(r.timedOut, true);
+    await until('its child gone with the group', () => holding(token).length === 0, 5000);
+  } finally {
+    killLeft(token);
+  }
+  // Something it started in a session of its own keeps its output open: settled a moment after
+  // it ended, not when that ends.
+  token = sleepToken();
+  try {
+    let readyAt = 0;
+    const held = await run(['-c', `setsid sleep ${token} & echo ready`], s.dir, 5000, () => (readyAt = Date.now()));
+    const elapsed = Date.now() - readyAt;
+    assert.deepEqual([held.code, held.timedOut], [0, false]);
+    assert(readyAt > 0 && elapsed < settleMs + 1500, `settled ${elapsed} ms after it ended`);
+  } finally {
+    killLeft(token);
+  }
+  // The same, with the deadline before it ends: settled within it.
+  token = sleepToken();
+  try {
+    const t = Date.now();
+    const both = await run(['-c', `trap '' TERM; setsid sleep ${token} & echo ready; while :; do sleep 1; done`], s.dir, 300, () => {});
+    bound(t, 300);
     assert.equal(both.timedOut, true);
   } finally {
-    if (Number(late[0]) > 0) process.kill(Number(late[0]), 'SIGKILL');
+    killLeft(token);
   }
   await sleep(1);
 });

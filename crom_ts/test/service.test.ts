@@ -72,7 +72,8 @@ test('no server: ask ends unanswered in time, and the event loop goes on meanwhi
   clearInterval(timer);
   const took = Date.now() - started;
   assert(took >= 250 && took < 3000, `took ${took} ms`);
-  assert(ticks >= 20, `the event loop ticked ${ticks} times`);
+  // The event loop went on meanwhile; how often is the machine's (D-173).
+  assert(ticks > 0, 'the event loop stood still');
   client.close();
   node.close();
 });
@@ -146,7 +147,7 @@ test('a server waits for requests without a rate of its own, and is not used mea
   assert.equal(await server.wait(0.2), false);
   clearInterval(timer);
   assert(Date.now() - started >= 190, `took ${Date.now() - started} ms`);
-  assert(ticks >= 10, `the event loop ticked ${ticks} times`);
+  assert(ticks > 0, 'the event loop stood still');
   assert.equal(await server.wait(0), false);
   for (const t of [-1, Number.NaN]) {
     assert.throws(() => server.wait(t), (e: unknown) => e instanceof CromError && e.status === Status.Argument);

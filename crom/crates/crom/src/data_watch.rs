@@ -139,7 +139,7 @@ impl Giving {
                                 format!("cannot watch {}: {e}; its data is seen at the cycles of the chain", slot.name);
                             let stamp = crate::io::now_ns();
                             let by = &self.names[slot.trigger];
-                            eprintln!("{}", crate::log::console_line(crate::log::Level::Warn, stamp, by, &text));
+                            crate::report::say(crate::log::Level::Warn, stamp, by, &text);
                             self.refused.push(slot.name.clone());
                         }
                         continue;
