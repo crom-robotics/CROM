@@ -1010,6 +1010,18 @@ def test_no_code_for_a_transition_runs_while_a_step_of_the_group_does(domain):
     assert said[-1] == 'system:shutdown'
 
 
+def _missed(before, total):
+    # Which cycles missed their deadline, from what each step was told of the cycles before it
+    # and what the report says of all: a loaded machine misses more than the slow steps of a
+    # test, and those misses are as real (16.18).
+    return [after > b for b, after in zip(before, before[1:] + [total])]
+
+
+def _reaction_at(missed, after, within):
+    # The cycle at which a reaction to `after` misses in the last `within` cycles comes (D-82).
+    return next((k for k in range(len(missed)) if sum(missed[max(0, k - within + 1):k + 1]) >= after), None)
+
+
 def test_reactions_to_missed_deadlines_and_stale_inputs(domain):
     component = domain.component('node')
     # Reactions that make no sense are refused at once.
@@ -1030,25 +1042,28 @@ def test_reactions_to_missed_deadlines_and_stale_inputs(domain):
     assert crom.Stop.DAEMON_LOST == 7
     assert crom.Stop.ALLOCATED == 8
 
-    # Stop after two misses in the last three cycles.
-    steps = []
+    # Stop after two misses in the last three cycles (on a quiet machine, the fourth).
+    before = []
 
     def slow_every_other(cycle):
-        steps.append(cycle.number)
-        if len(steps) % 2 == 0:
+        before.append(cycle.deadline_misses)
+        if len(before) % 2 == 0:
             time.sleep(0.006)
 
     report = component.run(
         slow_every_other, period=0.005, deadline=0.002, on_miss=('stop', 2, 3), max_cycles=200,
         handle_signals=False)
-    assert (report.stop, report.deadline_misses, len(steps)) == (crom.Stop.DEADLINE_MISSED, 2, 4)
+    assert report.stop == crom.Stop.DEADLINE_MISSED
+    missed = _missed(before, report.deadline_misses)
+    assert all(missed[i] for i in range(1, len(missed), 2)), f'a slow step is a miss: {missed}'
+    assert _reaction_at(missed, 2, 3) == len(missed) - 1, f'it stopped at the second miss: {missed}'
 
     # A fault runs the error processing of ROS 2; refused, the component is finalized.
-    seen, steps = [], []
+    seen, before = [], []
 
     def slow_third(cycle):
-        steps.append(cycle.number)
-        if len(steps) == 3:
+        before.append(cycle.deadline_misses)
+        if len(before) == 3:
             time.sleep(0.006)
 
     def on_transition(name):
@@ -1059,7 +1074,10 @@ def test_reactions_to_missed_deadlines_and_stale_inputs(domain):
     faulty.on_transition = on_transition
     report = faulty.run(slow_third, period=0.005, deadline=0.002, on_miss='fault', handle_signals=False)
     assert report.stop == crom.Stop.FINALIZED
-    assert (seen, len(steps)) == (['configure', 'activate', 'error'], 3)
+    assert seen == ['configure', 'activate', 'error']
+    # At its first miss (on a quiet machine, the third cycle).
+    missed = _missed(before, report.deadline_misses)
+    assert len(missed) <= 3 and _reaction_at(missed, 1, 1) == len(missed) - 1, missed
 
     # An input that keeps being stale stops the cycles, which never ran the step.
     writer = domain.component('sensor')
@@ -4379,11 +4397,19 @@ def test_a_run_takes_lists_mixed_with_chains(domain):
 def test_an_offset_staggers_activities_of_one_rate(domain):
     node = domain.component('stagger')
     a, b = [], []
-    node.activity('a', lambda cycle: a.append(time.monotonic()), hz=20.0, max_cycles=5)
-    node.activity('b', lambda cycle: b.append(time.monotonic()), hz=20.0, offset=0.02)
+    # Python is never real time: when a cycle starts is not promised (16.18), the instant it
+    # was due is (its time less how late it began), as the core tells each step.
+    def due(cycle):
+        return cycle.now.nanoseconds - round(cycle.late * 1e9)
+
+    node.activity('a', lambda cycle: a.append(due(cycle)), hz=20.0, max_cycles=5)
+    node.activity('b', lambda cycle: b.append(due(cycle)), hz=20.0, offset=0.02)
     crom.run(node)
-    near = sum(1 for x, y in zip(a, b) if 0.012 < y - x < 0.028)
-    assert near >= 3, (a, b)
+    assert len(a) == 5 and len(b) >= 3, (a, b)
+    # Where b's instants fall after a's in the period, by phase (a thread that came late
+    # begins a period later, on the same instants): the median of every pair.
+    gaps = sorted((y - x) % 50_000_000 for x in a for y in b)
+    assert 18_000_000 < gaps[len(gaps) // 2] < 22_000_000, (a, b)
     assert status_of(node.activity, 'c', lambda cycle: None, hz=20.0, offset=0.05) == crom.Status.ARGUMENT
 
 

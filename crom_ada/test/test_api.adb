@@ -1475,15 +1475,22 @@ procedure Test_Api is
       Inputs : Crom.Input_Set;
       Report : Crom.Run_Report;
       Steps  : Natural := 0;
+      --  What each step was told of the misses of the cycles before it.
+      Before : array (1 .. 200) of Interfaces.Unsigned_64 := (others => 0);
 
       procedure Slow_Every_Other (C : in out Crom.Cycle) is
-         pragma Unreferenced (C);
       begin
          Steps := Steps + 1;
+         Before (Steps) := Crom.Deadline_Misses (C);
          if Steps mod 2 = 0 then
             delay 0.060;
          end if;
       end Slow_Every_Other;
+
+      --  Whether cycle K missed its deadline: told by the next step, or by the report for the
+      --  last. A loaded machine misses more than the slow steps, and those are as real (16.18).
+      function Missed (K : Positive) return Boolean is
+        (Interfaces."<" (Before (K), (if K < Steps then Before (K + 1) else Report.Deadline_Misses)));
 
       procedure Count (C : in out Crom.Cycle) is
          pragma Unreferenced (C);
@@ -1527,9 +1534,31 @@ procedure Test_Api is
       Run_Slow
         (Node, (Period => 0.050, Deadline => 0.030, Max_Cycles => 200, Handle_Signals => False,
                 On_Miss => Crom.Stop, Miss_After => 2, Miss_Within => 3, others => <>), Report);
-      Check
-        (Report.Reason = Crom.By_Deadline_Missed and then Report.Deadline_Misses = 2 and then Steps = 4,
-         "stopped by its misses");
+      Check (Report.Reason = Crom.By_Deadline_Missed, "stopped by its misses");
+      declare
+         --  The cycle of the second miss in the last three (D-82): the last one.
+         function Reaction_At return Natural is
+         begin
+            for K in 1 .. Steps loop
+               declare
+                  Count : Natural := 0;
+               begin
+                  for J in Integer'Max (1, K - 2) .. K loop
+                     Count := Count + (if Missed (J) then 1 else 0);
+                  end loop;
+                  if Count >= 2 then
+                     return K;
+                  end if;
+               end;
+            end loop;
+            return 0;
+         end Reaction_At;
+      begin
+         for K in 1 .. Steps loop
+            Check (K mod 2 = 1 or else Missed (K), "a slow step is a miss:" & Natural'Image (K));
+         end loop;
+         Check (Reaction_At = Steps, "it stopped at the second miss:" & Natural'Image (Reaction_At));
+      end;
       --  An input that keeps being stale stops the cycles, which never ran the step.
       Create (Sensor, Dir, "sensor");
       Strings.Connect (Out_1, Sensor, "/scan");
@@ -5306,10 +5335,13 @@ procedure Test_Api is
       Watched  : aliased Crom.Input_Set;
       Reports  : Crom.Activities.Report_List (1 .. 1);
       Started  : Ada.Calendar.Time;
+      --  Lives until the end: a writer gone before the input looks is never seen (5.6).
+      Teller   : Strings.Output;
    begin
       Create (Listener, Dir, "watcher");
       Create (Writer, Dir, "writer");
       Strings.Connect (News, Listener, "/news161");
+      Strings.Connect (Teller, Writer, "/news161");
       Crom.Generic_Topics.Connect (Raw, Listener, "/raw162", "std_msgs/msg/String");
       Crom.Generic_Topics.Connect (Sink, Listener, "/raw162_out", "std_msgs/msg/String");
       Crom.Watch (Watched, News);
@@ -5319,9 +5351,18 @@ procedure Test_Api is
       Sense.Create (Listener, "sense", Crom.On_Trigger, Ports, Heard'Access, Data_Of => Watched'Access);
       Started := Ada.Calendar.Clock;
       declare
-         Later : Late_Writer;
+         --  Tells the news once the run waits on it; the output stays the procedure's.
+         task Telling;
+         task body Telling is
+            Seq : Interfaces.Unsigned_64;
+         begin
+            delay 0.2;
+            Strings.Set (Teller, Text ("news"), Seq);
+         exception
+            when Error : others =>
+               Check (False, "teller: " & Ada.Exceptions.Exception_Information (Error));
+         end Telling;
       begin
-         Later.Start (Writer'Unchecked_Access, 0.2);
          Crom.Activities.Run (Listener, Reports);
       end;
       Check (Heard.Runs = 1 and then Reports (1).Steps = 1, "once, for the data of an input it does not own");
@@ -5922,24 +5963,24 @@ procedure Test_Api is
 
    procedure T73 is new Test (A_Priority_Given_Is_The_One_Used_And_Checked);
 
-   --  The periodic activities of a run share its origin: an offset staggers one.
-   type Stamps is array (1 .. 64) of Ada.Real_Time.Time;
+   --  The periodic activities of a run share its origin: an offset staggers one. When a cycle
+   --  starts is the machine's out of real time (16.18); the instant it was due (its time less
+   --  how late it began) is the core's, as it tells each step.
+   type Stamps is array (1 .. 64) of Long_Float;
    type Stamps_Steps is new Crom.Activities.Step_Handler with record
-      At_Times : Stamps;
-      Count    : Natural := 0;
+      Due   : Stamps;
+      Count : Natural := 0;
    end record;
    overriding procedure On_Step (H : in out Stamps_Steps; C : in out Crom.Cycle);
    overriding procedure On_Step (H : in out Stamps_Steps; C : in out Crom.Cycle) is
-      pragma Unreferenced (C);
    begin
       if H.Count < Stamps'Last then
          H.Count := H.Count + 1;
-         H.At_Times (H.Count) := Ada.Real_Time.Clock;
+         H.Due (H.Count) := Long_Float (Crom.Nanoseconds (Crom.Now (C))) / 1.0e9 - Long_Float (Crom.Late (C));
       end if;
    end On_Step;
 
    procedure Offsets_Stagger_Activities_Of_One_Rate is
-      use type Ada.Real_Time.Time;
       Node    : Crom.Component;
       A, B    : Crom.Activities.Activity;
       Ran_A   : aliased Stamps_Steps;
@@ -5947,24 +5988,42 @@ procedure Test_Api is
       None    : Crom.Activities.Port_Set;
       Reports : Crom.Activities.Report_List (1 .. 2);
       Later   : Crom.Schedule := Crom.Hz (20.0);
-      Near    : Natural := 0;
+      Gaps    : array (1 .. 64 * 64) of Long_Float;
+      Count   : Natural := 0;
    begin
       Create (Node, New_Domain, "stagger");
       A.Create (Node, "a", Every (0.05, 5), None, Ran_A'Access);
       Later.Offset := 0.02;
       B.Create (Node, "b", Later, None, Ran_B'Access);
       Crom.Activities.Run (Node, Reports);
-      Check (Ran_B.Count >= 3, "b ran:" & Natural'Image (Ran_B.Count));
-      for K in 1 .. Natural'Min (Ran_A.Count, Ran_B.Count) loop
+      Check (Ran_A.Count = 5 and then Ran_B.Count >= 3, "b ran:" & Natural'Image (Ran_B.Count));
+      --  Where b's instants fall after a's in the period, by phase (a thread that came late
+      --  begins a period later, on the same instants): the median of every pair.
+      for I in 1 .. Ran_A.Count loop
+         for J in 1 .. Ran_B.Count loop
+            declare
+               D : constant Long_Float := Ran_B.Due (J) - Ran_A.Due (I);
+            begin
+               Count := Count + 1;
+               Gaps (Count) := D - 0.05 * Long_Float'Floor (D / 0.05);
+            end;
+         end loop;
+      end loop;
+      for I in 2 .. Count loop
          declare
-            D : constant Duration := Ada.Real_Time.To_Duration (Ran_B.At_Times (K) - Ran_A.At_Times (K));
+            V : constant Long_Float := Gaps (I);
+            K : Natural := I - 1;
          begin
-            if D > 0.015 and then D < 0.025 then
-               Near := Near + 1;
-            end if;
+            while K >= 1 and then Gaps (K) > V loop
+               Gaps (K + 1) := Gaps (K);
+               K := K - 1;
+            end loop;
+            Gaps (K + 1) := V;
          end;
       end loop;
-      Check (Near >= 3, "b 20 ms after a, cycles:" & Natural'Image (Near));
+      Check
+        (Gaps (Count / 2 + 1) > 0.018 and then Gaps (Count / 2 + 1) < 0.022,
+         "b 20 ms after a, by phase:" & Long_Float'Image (Gaps (Count / 2 + 1)));
    end Offsets_Stagger_Activities_Of_One_Rate;
 
    procedure T74 is new Test (Offsets_Stagger_Activities_Of_One_Rate);

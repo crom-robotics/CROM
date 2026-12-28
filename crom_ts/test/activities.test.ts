@@ -735,7 +735,8 @@ test('an activity wakes on inputs it does not own, and generic ports are first-c
   setTimeout(() => outScan.set({ data: 'news' }), 150);
   setTimeout(() => outRaw.set({ data: 'raw' }), 250);
   const [report] = await run(node, { handleSignals: false });
-  assert(Date.now() - t0 < 900, `woken by data, not by a clock: ${Date.now() - t0} ms`);
+  // No clock: only data runs it (a bound of seconds says it did not hang, 16.18).
+  assert(Date.now() - t0 < 10000, `woken by data: ${Date.now() - t0} ms`);
   assert.equal(got[0], 'news');
   assert.equal(typeof got[1], 'number');
   assert(report!.steps >= 2);
@@ -770,9 +771,11 @@ test('onNewDataOf and onTopics wake an activity on inputs it does not own (D-162
     const out = talker.connectOut(topic, 'std_msgs/msg/String');
     const input = listener.connectIn(topic, 'std_msgs/msg/String');
     const heard: string[] = [];
-    // A clock of one cycle in ten seconds: what runs sooner was woken by the data.
+    // A clock of one cycle in ten seconds: what runs sooner was woken by the data, at most
+    // 100 times a second (without atMost, as often as its clock, 8.23 rule 5).
     const wake = by === 'ports' ? { onNewDataOf: [input] } : { onTopics: [topic] };
-    listener.activity('listen', { period: 10, ...wake }, (cycle) => {
+    const t0 = Date.now();
+    listener.activity('listen', { period: 10, atMost: 100, ...wake }, (cycle) => {
       for (const [m] of input.drain()) heard.push(m['data'] as string);
       if (heard.length >= 5) cycle.stop();
     });
@@ -785,6 +788,7 @@ test('onNewDataOf and onTopics wake an activity on inputs it does not own (D-162
     await running;
     clearInterval(timer);
     assert(heard.length >= 5, `${by}: heard ${heard.length}`);
+    assert(Date.now() - t0 < 10000, `${by}: woken by data, not by the clock: ${Date.now() - t0} ms`);
     talker.close();
     listener.close();
   }
