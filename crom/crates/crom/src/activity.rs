@@ -941,7 +941,7 @@ impl Work<'_, '_> {
                 let whole = stage.cycle().pace_alone(false);
                 let make: MakeSendStage<'_> = Box::new(move |_: Schedule, _: &mut StageSetup| Ok(stage));
                 let done = Sequence::from_chain(vec![(label.clone(), StageSetup::default(), make)], Vec::new())
-                    .from_origin(origin)
+                    .counted_from(origin)
                     .run_whole(whole, Some(together), None, Some(&label))?;
                 Ok(Done::Activity(match done.stages.first() {
                     Some((_, step)) => RunReport::of_step(step, &done.whole),
@@ -953,7 +953,7 @@ impl Work<'_, '_> {
                 let _running = Running::enter(&owner);
                 // The signals are for the thread that drives the run.
                 Sequence::from_chain(stages, triggers)
-                    .from_origin(origin)
+                    .counted_from(origin)
                     .run_until(
                         schedule.handle_signals(false),
                         Some(together),
@@ -1628,7 +1628,7 @@ fn drive_here(
     };
     let _running = Running::enter(&owner);
     let chained = chain_name.as_deref().map(|name| crate::run::InChain { name, of });
-    let done = Sequence::of_stages(stages, triggers).from_origin(origin).run_whole(
+    let done = Sequence::of_stages(stages, triggers).counted_from(origin).run_whole(
         whole,
         Some(together),
         chained.as_ref(),

@@ -4154,7 +4154,7 @@ impl<'a> Sequence<'a> {
     }
 
     // Its periods counted from the origin of its run (D-179).
-    pub(crate) fn from_origin(mut self, origin: Instant) -> Self {
+    pub(crate) fn counted_from(mut self, origin: Instant) -> Self {
         self.origin = Some(origin);
         self
     }

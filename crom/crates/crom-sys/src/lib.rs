@@ -5518,7 +5518,10 @@ mod tests {
     // The name of a report fits its room, NUL-terminated, cut at a character (D-179).
     #[test]
     fn a_name_is_cut_at_a_character_to_fit() {
-        let text = |n: &[c_char]| unsafe { CStr::from_ptr(n.as_ptr()) }.to_str().unwrap().to_string();
+        let text = |n: &[c_char]| {
+            let bytes: Vec<u8> = n.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+            String::from_utf8(bytes).unwrap()
+        };
         assert_eq!(text(&c_name::<8>("/a:b")), "/a:b");
         assert_eq!(text(&c_name::<8>("/abcdefgh")), "/abcdef");
         // Seven bytes of room: the third ñ (two bytes) would be cut in half, so it goes.
