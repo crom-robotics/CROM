@@ -1163,7 +1163,7 @@ pub enum Miss {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunReport {
     /// What ran (D-179): the activity, `/namespace/component:activity`; the schedule of a
-    /// component, the activity named as it (`/talker:talker`); a chain, `/component:chain.name`.
+    /// component, its one cycle, named as the component (`/talker`, 8.31); a chain, `/component:chain.name`.
     pub name: String,
     /// Why it ended (the thread).
     pub stop: Stop,
@@ -1494,6 +1494,7 @@ impl Drop for Cycle {
         self.release();
         if let Some(life) = &self.life {
             if self.drives {
+                life.set_starting(false);
                 life.driver_ended();
             }
             if !self.follows {
@@ -1854,6 +1855,8 @@ impl Cycle {
         self.state = now;
         let past = (now as u64) >= (self.schedule.start as u64);
         self.startup = if moved && !finalized && past { [None, None] } else { path(now, self.schedule.start) };
+        // Until it is there, the state an earlier run left (active, say) lets no step in.
+        component.life().set_starting(self.startup.iter().any(Option::is_some));
     }
 
     // The main cycle of a declared schedule (`declared_for`) takes the life cycle of
@@ -2965,6 +2968,10 @@ impl Cycle {
             self.teller.keep(Kind::Lifecycle, crate::log::Level::Warn, &self.label, refused.as_str());
             // What was left to reach the starting state makes no sense any more.
             self.startup = [None, None];
+        }
+        // At its starting state, or given up on it: the steps go by the state from now on.
+        if let Some(life) = self.life.as_ref().filter(|_| self.drives && self.startup.iter().all(Option::is_none)) {
+            life.set_starting(false);
         }
         // The state first: whoever asked reads it as soon as it has the answer.
         self.publish(if self.over.is_some() { CYCLE_STOPPED } else { CYCLE_RUNNING });
@@ -4937,6 +4944,10 @@ impl std::fmt::Display for LateCauseText {
 // Whether a life cycle reached `start` once: activated once for one that starts active;
 // inactive or beyond for one that starts inactive; any other state is reached at once.
 fn reached(life: &crate::group::Life, start: State) -> bool {
+    // Not while its driver takes it there: an earlier run may have left it further.
+    if life.starting() {
+        return false;
+    }
     match start {
         State::Active => life.activations() > 0,
         State::Inactive => life.state() != State::Unconfigured,

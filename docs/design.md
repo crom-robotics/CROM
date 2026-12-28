@@ -4274,7 +4274,7 @@ dangle); `crom::run` that took no container; stamps of messages that needed
   activity with ports (owned twice, nothing that wakes it) are made when the run takes it.
 - **A report says what ran.** `RunReport::name` (core), `crom_run_report_t.name` (a NUL-
   terminated buffer of `CROM_RUN_REPORT_NAME_SIZE`, additive in 1.14), and every binding:
-  `/ns/component:activity` (`/talker:talker` for the schedule of a component), `/component:chain.name` for a
+  `/ns/component:activity` (`/talker` for the schedule of a component: its one cycle, 8.31), `/component:chain.name` for a
   chain.
 - **One origin per run, offsets from it.** The threads of a run are let go together
   (D-168); that instant is the origin every periodic activity and chain of the run counts
@@ -4431,6 +4431,19 @@ alone in its thread, or a chain whose stage makes the transitions of its compone
 once (it is what takes its component there). Tests:
 `first_instant.rs` (3000 of 3000 in release, 300 per battery run: before, 5 to 15 of 300 failed),
 and a chain of an active and an inactive component that begins with the first.
+
+**The state an earlier run left** (found with crom_py
+`test_the_process_starts_where_it_says` under load: the process left active by a run before,
+started inactive by the next, ran one step that nobody activated). The threads of a run go
+before its driver makes its first transition, and a component keeps between runs the state the
+last one left: a step that came first entered on that state, and `reached` counted the
+activations of earlier runs. The driver of a run now says, when it takes the component
+(`lead_life`, before the threads go), that it is still taking it to its starting state
+(`Life::set_starting`, only when it has transitions to make); until it got there, gave up (a
+transition refused or failed) or ended, no step of the component enters (`Life::enter_step`)
+and no chain of the run begins (`reached`), whatever its state says. Test:
+`run_components.rs::no_step_enters_until_the_driver_of_the_run_took_its_component_to_its_starting_state`
+(the driver made and never driving: the order certain; failed every time before).
 
 ### 8.35 Requests are served as they come (D-181)
 

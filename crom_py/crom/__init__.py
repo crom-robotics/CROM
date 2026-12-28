@@ -3040,7 +3040,7 @@ class RunReport:
 
     name: str
     """What ran (D-179): the activity, ``/namespace/component:activity``; the schedule of a
-    component, the activity named as it (``/talker:talker``); a chain, ``/component:chain.name``."""
+    component, its one cycle, named as the component (``/talker``, 8.31); a chain, ``/component:chain.name``."""
 
     stop: Stop
     """Why it ended."""

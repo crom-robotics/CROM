@@ -196,9 +196,11 @@ fn at_most_bounds_the_runs_for_a_trigger_and_loses_no_raise() {
     let mut follow = planner.activity("follow", on_triggers().at_most(10.0)).unwrap();
     follow.on(&burst).unwrap();
     let r = runs.clone();
+    // The instant each run was due (its time less how late it began): at_most spaces those; a
+    // run that began late on a loaded machine comes closer to the next (16.18).
     follow
-        .step((), move |_, _| {
-            r.lock().unwrap().push(Instant::now());
+        .step((), move |ctx, _| {
+            r.lock().unwrap().push(ctx.now().nanoseconds() - ctx.late().as_nanos() as i64);
             Ok(())
         })
         .unwrap();
@@ -209,7 +211,7 @@ fn at_most_bounds_the_runs_for_a_trigger_and_loses_no_raise() {
     if realtime() {
         assert!(runs.len() >= 2, "{runs:?}");
         for pair in runs.windows(2) {
-            assert!(pair[1] - pair[0] >= Duration::from_millis(95), "closer than at_most: {runs:?}");
+            assert!(pair[1] - pair[0] >= 95_000_000, "closer than at_most: {runs:?}");
         }
     }
 }
