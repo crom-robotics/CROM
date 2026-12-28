@@ -691,6 +691,12 @@ pub fn two_machines(scn: &mut Scn) -> Result<(), String> {
     let last = cuts.last().map_or(0, resume_bound_ns);
     scn.run_for(total.saturating_sub(start.elapsed()).max(Duration::from_nanos(last + SECOND)), &watched)?;
     scn.steady_until_now();
+    // While a cut lasts and until everything is back, the bridges of the other side are away
+    // (nobody outside listens): what the daemons hold then is not judged as growth.
+    for c in &cuts {
+        let ago = |ns: u64| Duration::from_nanos(now_ns().saturating_sub(ns));
+        scn.unsettled(ago(c.down), ago((c.up + resume_bound_ns(c)).min(now_ns())));
+    }
     // The end: the last of everything must arrive, every request be told.
     scn.send(ta, &format!("finish {}", pairs(&[(11, 2), (12, 2)]).line().trim_end()));
     scn.send(tb, &format!("finish {}", pairs(&[(1, 1), (2, 1), (3, 1)]).line().trim_end()));
@@ -1034,6 +1040,11 @@ fn finish_askers(scn: &mut Scn, a: &Askers) -> Result<Vec<(String, u64, u64, u64
     }
     for (name, sent, unanswered, _) in &out {
         scn.metric(&format!("{name}_unanswered"), text(format!("{unanswered} of {sent}")));
+    }
+    // Done: they leave, and the daemon lets go of what it held for them (their reply topics,
+    // their lifelines) before the next phase's clients come.
+    for i in [a.crom, a.ros, a.reference] {
+        scn.stop(i, secs(10.0));
     }
     Ok(out)
 }

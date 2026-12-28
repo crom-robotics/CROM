@@ -223,6 +223,9 @@ pub struct Scn {
     deadline: Instant,
     watched: Arc<Mutex<Watched>>,
     steady: (Option<f64>, Option<f64>),
+    // Within the steady window, spans where what a process holds may rightly dip (a cut link
+    // takes the bridges of the other side away until it is back), left out of the judgement.
+    unsettled: Vec<(f64, f64)>,
     cromd_runs: u32,
     // Descriptors a process may hold more after warm-up, by name: one per live process
     // where it watches them (the daemon holds a pidfd per process).
@@ -300,6 +303,7 @@ impl Scn {
             deadline,
             watched,
             steady: (None, None),
+            unsettled: Vec::new(),
             cromd_runs: 0,
             fd_slack: HashMap::new(),
         })
@@ -711,6 +715,13 @@ impl Scn {
         self.steady.1 = Some(self.start.elapsed().as_secs_f64());
     }
 
+    /// From `from` to `to` ago (durations before now), what processes hold may rightly come
+    /// and go: left out of the resource check.
+    pub fn unsettled(&mut self, from_ago: Duration, to_ago: Duration) {
+        let now = self.start.elapsed().as_secs_f64();
+        self.unsettled.push((now - from_ago.as_secs_f64(), now - to_ago.as_secs_f64()));
+    }
+
     /// Starts cromd for its domain, and waits until it holds it.
     pub fn start_cromd(&mut self) -> Result<(), String> {
         self.start_cromd_on(0)
@@ -920,7 +931,8 @@ impl Scn {
             // daemon, started with the storm) warms as long.
             let Some(first) = s.first() else { continue };
             let from = from.max(first.t + from);
-            let window: Vec<&Sample> = s.iter().filter(|x| x.t >= from && x.t <= until).collect();
+            let settled = |t: f64| !self.unsettled.iter().any(|(a, b)| t >= *a && t <= *b);
+            let window: Vec<&Sample> = s.iter().filter(|x| x.t >= from && x.t <= until && settled(x.t)).collect();
             if window.len() < 6 {
                 continue;
             }
