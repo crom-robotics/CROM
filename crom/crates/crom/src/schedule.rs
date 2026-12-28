@@ -171,19 +171,20 @@ impl Table {
     }
 }
 
-/// When the first cycle of an activity in an order starts: the next start of a period on
-/// the monotonic clock of the machine (shared by its processes) plus its offset, from `now`
-/// (monotonic nanoseconds). In nanoseconds from `now`.
-pub fn first_start(now: u64, period: Duration, offset: Duration) -> u64 {
+/// The instants `origin + offset + k·period` (`k` ≥ 0) of the activities that share an
+/// origin (D-179): those of a run (its start), and those of an order of the system file (the
+/// monotonic clock of the machine, origin 0, shared by its processes: D-49 (2)). An offset of
+/// a period or more wraps. From `now` (monotonic nanoseconds, not before `origin`): how long
+/// until the next one (now if on it), and how long since the last one (none before the first).
+pub fn on_grid(now: u64, origin: u64, period: Duration, offset: Duration) -> (u64, Option<u64>) {
     let period = crom_shm::ns_of(period).max(1);
     let offset = u64::try_from(offset.as_nanos()).unwrap_or(0) % period;
-    // The start of this period with its offset, or of the next if it already passed.
-    let base = now - now % period + offset;
-    if base >= now {
-        base - now
-    } else {
-        base + period - now
+    let first = origin.saturating_add(offset);
+    if now <= first {
+        return (first - now, (now == first).then_some(0));
     }
+    let since = (now - first) % period;
+    ((period - since) % period, Some(since))
 }
 
 /// One place of an order in this process (D-49 (2), relay): who runs it here, and the
@@ -309,18 +310,38 @@ mod tests {
     fn the_first_start_is_the_next_period_of_the_machine_plus_the_offset() {
         let ms = |n: u64| n * 1_000_000;
         let p = Duration::from_millis(10);
+        let next = |now, offset| on_grid(now, 0, p, Duration::from_millis(offset)).0;
         // Before the offset in this period: wait until it.
-        assert_eq!(first_start(ms(101), p, Duration::from_millis(3)), ms(2));
+        assert_eq!(next(ms(101), 3), ms(2));
         // Past it: the next period.
-        assert_eq!(first_start(ms(105), p, Duration::from_millis(3)), ms(8));
+        assert_eq!(next(ms(105), 3), ms(8));
         // On it exactly: now.
-        assert_eq!(first_start(ms(103), p, Duration::from_millis(3)), 0);
+        assert_eq!(next(ms(103), 3), 0);
         // An offset longer than the period wraps.
-        assert_eq!(first_start(ms(101), p, Duration::from_millis(13)), ms(2));
+        assert_eq!(next(ms(101), 13), ms(2));
         // Two processes that ask at different times start on the same grid.
-        let a = ms(1234) + first_start(ms(1234), p, Duration::from_millis(2));
-        let b = ms(5678) + first_start(ms(5678), p, Duration::from_millis(2));
+        let a = ms(1234) + next(ms(1234), 2);
+        let b = ms(5678) + next(ms(5678), 2);
         assert_eq!(a % ms(10), b % ms(10));
-        assert_eq!(first_start(7, Duration::ZERO, Duration::ZERO), 0, "a period of zero is one nanosecond");
+        assert_eq!(on_grid(7, 0, Duration::ZERO, Duration::ZERO).0, 0, "a period of zero is one nanosecond");
+    }
+
+    #[test]
+    fn a_run_shares_its_origin_and_an_offset_shifts_from_it() {
+        let ms = |n: u64| n * 1_000_000;
+        let p = Duration::from_millis(200);
+        let origin = ms(1_000);
+        // At the origin: now, and it is the instant just reached.
+        assert_eq!(on_grid(origin, origin, p, Duration::ZERO), (0, Some(0)));
+        // A thread that comes a little after: the instant was 30 us ago, the next in a period.
+        assert_eq!(on_grid(origin + 30_000, origin, p, Duration::ZERO), (ms(200) - 30_000, Some(30_000)));
+        // With an offset: nothing before it, then its own grid.
+        assert_eq!(on_grid(origin + ms(10), origin, p, Duration::from_millis(40)), (ms(30), None));
+        assert_eq!(on_grid(origin + ms(250), origin, p, Duration::from_millis(40)), (ms(190), Some(ms(10))));
+        // Two activities of the run that start at different times fall on the same instants.
+        let a = ms(1_003) + on_grid(ms(1_003), origin, p, Duration::ZERO).0;
+        let b = ms(1_777) + on_grid(ms(1_777), origin, p, Duration::ZERO).0;
+        assert_eq!((a - origin) % ms(200), 0);
+        assert_eq!((b - origin) % ms(200), 0);
     }
 }

@@ -12,6 +12,7 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
+with Ada.Unchecked_Deallocation;
 with Crom.Activities;
 with Crom.Glue;
 with GNAT.Threads;
@@ -24,6 +25,86 @@ package body Crom is
 
    use type System.Address;
    use type Interfaces.Integer_64;
+
+   -------------
+   -- Anchors --
+   -------------
+
+   --  The object an anchor is part of, and what names it: freed by the last of them.
+   protected type Anchor_Cell is
+      procedure Hold;
+      procedure Release (Last : out Boolean);
+      procedure Kill;
+      function Is_Alive return Boolean;
+   private
+      Users : Natural := 1;
+      Gone  : Boolean := False;
+   end Anchor_Cell;
+
+   protected body Anchor_Cell is
+      procedure Hold is
+      begin
+         Users := Users + 1;
+      end Hold;
+
+      procedure Release (Last : out Boolean) is
+      begin
+         Users := Users - 1;
+         Last := Users = 0;
+      end Release;
+
+      procedure Kill is
+      begin
+         Gone := True;
+      end Kill;
+
+      function Is_Alive return Boolean is (not Gone);
+   end Anchor_Cell;
+
+   procedure Free is new Ada.Unchecked_Deallocation (Anchor_Cell, Anchor_Access);
+
+   procedure Drop (Cell : in out Anchor_Access) is
+      Last : Boolean;
+   begin
+      if Cell /= null then
+         Cell.Release (Last);
+         if Last then
+            Free (Cell);
+         end if;
+         Cell := null;
+      end if;
+   end Drop;
+
+   overriding procedure Finalize (A : in out Anchor) is
+   begin
+      if A.Cell /= null then
+         A.Cell.Kill;
+         Drop (A.Cell);
+      end if;
+   end Finalize;
+
+   overriding procedure Adjust (R : in out Anchor_Ref) is
+   begin
+      if R.Cell /= null then
+         R.Cell.Hold;
+      end if;
+   end Adjust;
+
+   overriding procedure Finalize (R : in out Anchor_Ref) is
+   begin
+      Drop (R.Cell);
+   end Finalize;
+
+   function Held (A : in out Anchor'Class) return Anchor_Ref is
+   begin
+      if A.Cell = null then
+         A.Cell := new Anchor_Cell;
+      end if;
+      A.Cell.Hold;
+      return (Ada.Finalization.Controlled with Cell => A.Cell);
+   end Held;
+
+   function Alive (R : Anchor_Ref) return Boolean is (R.Cell /= null and then R.Cell.Is_Alive);
 
    --  The interface this binding is written for (Aud-23): a library 1.M, M >= 0, speaks it.
    ABI_Major : constant := 1;
@@ -217,12 +298,7 @@ package body Crom is
 
    function To_Ns (D : Duration) return Interfaces.Integer_64 renames Crom.C.To_Ns;
 
-   function To_Duration (Ns : Interfaces.Integer_64) return Duration is
-   begin
-      return Duration (Long_Float (Ns) / 1.0E9);
-   exception
-      when Constraint_Error => return Duration'Last;
-   end To_Duration;
+   function To_Duration (Ns : Interfaces.Integer_64) return Duration renames Crom.Glue.To_Duration;
 
    function Open_Handle (I : Any_Input'Class) return System.Address is
    begin
@@ -426,7 +502,7 @@ package body Crom is
       Settings : aliased Crom.C.Schedule;
       Handle   : aliased System.Address := System.Null_Address;
       Tick     : aliased Crom.C.Tick := (Crom.C.Tick_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-      Result   : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      Result   : aliased Crom.C.Run_Report := Crom.C.Empty_Run_Report;
       --  The first exception of code for a transition, kept to leave Run once its run ends.
       Failed   : Boolean := False;
       Failure  : Ada.Exceptions.Exception_Occurrence;
@@ -490,7 +566,9 @@ package body Crom is
          On_Alloc             => Miss'Pos (S.On_Alloc),
          Lifecycle_Services   => Lifecycle_Services_Mode'Pos (S.Lifecycle_Services),
          Run_Flags            => 0,
-         At_Most_Ns           => 0);
+         At_Most_Ns           => 0,
+         Priority             => Interfaces.Integer_32 (S.Priority),
+         Offset_Ns            => Crom.C.To_Ns (S.Offset));
       Check (Integer (Crom.C.Schedule_Check (Settings'Access)));
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);
@@ -569,17 +647,7 @@ package body Crom is
             raise;
       end;
       Crom.C.Cycle_Destroy (Handle);
-      Report :=
-        (Reason            => Stop_Reason'Val (Integer (Result.Stop)),
-         Steps             => Result.Steps,
-         Held              => Result.Held,
-         Deadline_Misses   => Result.Deadline_Misses,
-         Skipped           => Result.Skipped,
-         Max_Step          => To_Duration (Result.Max_Step_Ns),
-         Max_Late          => To_Duration (Result.Max_Late_Ns),
-         Realtime_Priority => Natural (Integer'Max (Integer (Result.Realtime), 0)),
-         Budget_Overruns   => Result.Budget_Overruns,
-         Allocations       => Result.Allocations);
+      Report := Crom.Glue.To_Report (Result);
    end Run;
 
    procedure Run_Alone (Node : in out Component'Class; S : Schedule; Report : out Run_Report) is
@@ -1099,6 +1167,8 @@ package body Crom is
         ("crom_schedule_t.lifecycle_services", R8.Lifecycle_Services'Position, R8.Lifecycle_Services'Size / 8);
       Field ("crom_schedule_t.run_flags", R8.Run_Flags'Position, R8.Run_Flags'Size / 8);
       Field ("crom_schedule_t.at_most_ns", R8.At_Most_Ns'Position, R8.At_Most_Ns'Size / 8);
+      Field ("crom_schedule_t.priority", R8.Priority'Position, R8.Priority'Size / 8);
+      Field ("crom_schedule_t.offset_ns", R8.Offset_Ns'Position, R8.Offset_Ns'Size / 8);
       Size ("crom_tick_t", C.Tick'Object_Size / 8, C.Tick'Alignment);
       Field ("crom_tick_t.size", R9.Size'Position, R9.Size'Size / 8);
       Field ("crom_tick_t.kind", R9.Kind'Position, R9.Kind'Size / 8);
@@ -1122,6 +1192,7 @@ package body Crom is
       Field ("crom_run_report_t.realtime_priority", R10.Realtime'Position, R10.Realtime'Size / 8);
       Field ("crom_run_report_t.budget_overruns", R10.Budget_Overruns'Position, R10.Budget_Overruns'Size / 8);
       Field ("crom_run_report_t.allocations", R10.Allocations'Position, R10.Allocations'Size / 8);
+      Field ("crom_run_report_t.name", R10.Name'Position, R10.Name'Size / 8);
       Size ("crom_cycle_view_t", C.Cycle_View'Object_Size / 8, C.Cycle_View'Alignment);
       Field ("crom_cycle_view_t.size", R14.Size'Position, R14.Size'Size / 8);
       Field ("crom_cycle_view_t.name", R14.Name'Position, R14.Name'Size / 8);

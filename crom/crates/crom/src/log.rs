@@ -144,8 +144,9 @@ pub(crate) fn shown(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 impl<S: Source> Component<S> {
-    // Its own logger, made the first time.
-    fn own_logger(&mut self) -> &mut Logger {
+    // Its own logger, made the first time: when the component is made (D-179), as a node of
+    // ROS 2 opens its `/rosout`.
+    pub(crate) fn own_logger(&mut self) -> &mut Logger {
         let had = self.log.get_mut().unwrap_or_else(|e| e.into_inner()).take();
         let log = match had {
             Some(log) => log,

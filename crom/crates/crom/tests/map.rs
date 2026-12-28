@@ -197,7 +197,8 @@ fn a_component_restarted_under_its_name_drops_what_its_dead_run_left() {
     let s = System::new();
     let mut now = View::take_all(&s.t.domain()).unwrap();
     // The listener's earlier run, dead, left it reading /old.
-    let mut left = now.records.iter().find(|r| r.node == "listener").unwrap().clone();
+    // Its subscription, not the /rosout every component has (D-179).
+    let mut left = now.records.iter().find(|r| r.node == "listener" && r.topic != "/rosout").unwrap().clone();
     left.pid = u32::MAX;
     left.topic = "/old".to_string();
     now.records.push(left.clone());

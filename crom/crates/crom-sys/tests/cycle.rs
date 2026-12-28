@@ -120,6 +120,8 @@ fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
         lifecycle_services: 0,
         run_flags: 0,
         at_most_ns: 0,
+        priority: 0,
+        offset_ns: 0,
     }
 }
 
@@ -173,8 +175,13 @@ fn report(cycle: *mut crom_cycle_t) -> crom_run_report_t {
         realtime_priority: -1,
         budget_overruns: u64::MAX,
         allocations: 0,
+        name: [b'?' as std::ffi::c_char; CROM_RUN_REPORT_NAME_SIZE],
     };
     assert_eq!(unsafe { crom_cycle_report(cycle, &mut r) }, CROM_OK, "{}", last_error());
+    // Its name, NUL-terminated (D-179): the component the cycles are of; none for cycles of
+    // no component (the time keeper of a sequence).
+    let name = unsafe { std::ffi::CStr::from_ptr(r.name.as_ptr()) }.to_str().unwrap();
+    assert!(name.is_empty() || name.starts_with('/'), "{name}");
     r
 }
 
@@ -360,6 +367,8 @@ fn stopping_deadlines_and_reports() {
             lifecycle_services: 0,
             run_flags: 0,
             at_most_ns: 0,
+            priority: 0,
+            offset_ns: 0,
         },
     );
     let mut told = Vec::new();
@@ -417,6 +426,8 @@ fn a_request_to_shut_down_ends_the_cycles() {
         lifecycle_services: 0,
         run_flags: 0,
         at_most_ns: 0,
+        priority: 0,
+        offset_ns: 0,
     };
     let cycle = create(t.component, slow);
     assert!(crom_ok());
@@ -1400,4 +1411,32 @@ fn the_words_of_states_and_transitions_are_the_core_s() {
     );
     // The same text every time.
     assert_eq!(crom_state_name(2), crom_state_name(2));
+}
+
+// D-179: the priority given is the one used, the offset places the cycles in their period;
+// both checked at the boundary.
+#[test]
+fn a_schedule_takes_a_priority_and_an_offset_checked() {
+    let check = |s: crom_schedule_t| unsafe { crom_schedule_check(&s) };
+    let mut s = schedule(10, 0);
+    s.realtime = CROM_REALTIME_IF_PERMITTED;
+    s.priority = 42;
+    s.offset_ns = 4 * MS;
+    assert_eq!(check(s), CROM_OK, "{}", last_error());
+    for (priority, offset, says) in [
+        (0, 10 * MS, "not within its period"),
+        (0, -1, "offset_ns cannot be negative"),
+        (91, 0, "not a real-time priority"),
+        (-3, 0, "not a real-time priority"),
+    ] {
+        let mut wrong = s;
+        wrong.priority = priority;
+        wrong.offset_ns = offset;
+        assert_eq!(check(wrong), CROM_ERR_ARGUMENT, "{priority} {offset}");
+        assert!(last_error().contains(says), "{}", last_error());
+    }
+    let mut off = schedule(10, 0);
+    off.priority = 40;
+    assert_eq!(check(off), CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("without real time"), "{}", last_error());
 }

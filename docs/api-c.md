@@ -143,6 +143,14 @@ crom_options_default(&options);
 crom_schedule_t schedule = CROM_SCHEDULE_INIT;
 ```
 
+## Reports, priority and offset (D-179, 1.14)
+
+`crom_run_report_t.name` (`CROM_RUN_REPORT_NAME_SIZE` bytes, NUL-terminated) says what ran;
+`crom_schedule_t.priority` (0: from the deadline) and `offset_ns` (0: on the origin of the
+run). Port handles given in `crom_stage_t.ports` are used while the run lasts: a binding
+gives them when the run takes the activity (`crom_activity_set_step` before
+`crom_run_components`), and keeps them alive until it ends.
+
 ## Who did what
 
 Every change a program asks of a running system (rewiring, transitions, parameters, modes,

@@ -705,6 +705,19 @@ There is no `Guarded` (large state shared in place, with priority inheritance) i
 its own lock already serializes everything, so activities share a plain object. Nor real
 time, so `on_alloc` and allocation watching do not apply (`report.allocations` is 0).
 
+## What holds whatever the order (D-179)
+
+- Ports given to a schedule, an activity or a chain are kept and found when the run starts;
+  one closed before is an error that names the activity, the component and the port.
+- `RunReport.name` says what ran.
+- Periodic activities of one run share its origin; `offset=0.05` places one 50 ms after.
+  Python has no real time, so no priority.
+- `on_new_data=[receiver]` runs an activity on every message of a mailbox.
+- A `Cycle` kept after its step refuses `stop()` and `span()`.
+- `crom.run(loggers, chain)`: lists and tuples, mixed.
+- `message.header.stamp = cycle.now` and `crom.Time(message.header.stamp)` (also
+  `crom.Duration`).
+
 ## Actions
 
 ```python

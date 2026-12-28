@@ -679,7 +679,7 @@ fn the_step_can_stop_the_run_and_knows_its_cycle() {
             Ok(())
         })
         .unwrap();
-    assert_eq!(report, RunReport { stop: Stop::Step, steps: 3, held: 0, ..report });
+    assert_eq!(report, RunReport { stop: Stop::Step, steps: 3, held: 0, ..report.clone() });
     // Each cycle has a later time; two periods separate the first from the third (a cycle
     // that starts late does not move the ones after it).
     assert!(times.windows(2).all(|w| w[1] > w[0]) && times[2] - times[0] >= 3_000_000, "{times:?}");
@@ -1086,7 +1086,7 @@ fn each_component_of_a_sequence_keeps_its_contracts_and_is_seen_on_its_own() {
         .unwrap();
     let schedule = every(40).deadline(Duration::from_millis(10)).max_cycles(5);
     let report = sequence.run(schedule).unwrap();
-    let stage = |name: &str| report.stages.iter().find(|(n, _)| n == name).unwrap().1;
+    let stage = |name: &str| report.stages.iter().find(|(n, _)| n == name).unwrap().1.clone();
     // The one without data was held every cycle; the others ran every cycle.
     assert_eq!(
         (stage("/feeder").steps, stage("/picky").steps, stage("/picky").held, stage("/slow").steps),

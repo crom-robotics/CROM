@@ -174,6 +174,8 @@ class CSchedule(Sized):
         ('lifecycle_services', ctypes.c_int32),
         ('run_flags', ctypes.c_uint32),
         ('at_most_ns', ctypes.c_int64),
+        ('priority', ctypes.c_int32),
+        ('offset_ns', ctypes.c_int64),
     ]
 
 
@@ -205,6 +207,7 @@ class CRunReport(Sized):
         ('realtime_priority', ctypes.c_int32),
         ('budget_overruns', ctypes.c_uint64),
         ('allocations', ctypes.c_uint64),
+        ('name', ctypes.c_char * 256),
     ]
 
 

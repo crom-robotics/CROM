@@ -570,14 +570,13 @@ package body Crom.Topics is
    end Receiver;
 
    function Send (S : in out Mailbox_Sender; M : Message) return Boolean is
+      --  Not given its mailbox yet: said before the message is measured against no room.
+      Handle : constant System.Address := Checked (S.Handle, "mailbox sender");
       Buffer : aliased Interfaces.C.char_array (1 .. Interfaces.C.size_t (Natural'Max (S.Size, 1)));
       Size   : constant Natural := Encode_In (M, Buffer'Address, S.Size);
       Sent   : aliased Interfaces.C.C_bool := Interfaces.C.False;
    begin
-      Check
-        (Integer
-           (Crom.C.Mailbox_Send
-              (Checked (S.Handle, "mailbox sender"), Buffer'Address, Interfaces.C.size_t (Size), Sent'Access)));
+      Check (Integer (Crom.C.Mailbox_Send (Handle, Buffer'Address, Interfaces.C.size_t (Size), Sent'Access)));
       return Boolean (Sent);
    end Send;
 
