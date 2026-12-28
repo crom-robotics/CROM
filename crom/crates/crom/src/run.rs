@@ -527,11 +527,58 @@ const DAEMON_LOOK_EVERY: Duration = Duration::from_secs(2);
 struct DaemonWatch {
     // Where its beat is (computed once: looking again reserves nothing).
     beat: Option<std::path::PathBuf>,
-    view: Option<crom_shm::lifeline::WatchView>,
+    view: Option<Arc<crom_shm::lifeline::WatchView>>,
+    // Of a real-time cycle: the discoverer looks for the beat for it (D-186), and the domain
+    // it joined to do so.
+    looker: Option<(Arc<BeatLooker>, Arc<crom_shm::discoverer::Domain>)>,
     tried: Option<Instant>,
     seen: bool,
     silent_since: Option<Instant>,
     said_lost: bool,
+}
+
+// Looks for the beat of the daemon for a real-time cycle, in the discoverer of its process
+// (D-186): a real-time thread opens no file, since an open waits for the directory of the
+// domain, which any process that makes or removes a file there holds (a cycle was 18 ms late
+// so, in `open`, while a crowd of writers came and went). Found, it is handed over: reading it
+// is a load, never a call.
+struct BeatLooker {
+    path: std::path::PathBuf,
+    view: crom_shm::exchange::Published<Option<Arc<crom_shm::lifeline::WatchView>>>,
+    // When it last tried: at most every `DAEMON_LOOK_EVERY`, however many rounds the
+    // discoverer makes for other reasons (only the discoverer touches it).
+    tried: std::sync::Mutex<Option<Instant>>,
+}
+
+impl std::fmt::Debug for BeatLooker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BeatLooker").field("path", &self.path).finish()
+    }
+}
+
+impl crom_shm::discoverer::Job for BeatLooker {
+    fn run(&self, _: &crom_shm::discoverer::Change<'_>) -> Option<Duration> {
+        if self.view.read(Option::is_some) {
+            return None;
+        }
+        {
+            let mut tried = self.tried.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(left) = tried.map(|at| DAEMON_LOOK_EVERY.saturating_sub(at.elapsed())).filter(|l| !l.is_zero())
+            {
+                return Some(left);
+            }
+            *tried = Some(Instant::now());
+        }
+        match crom_shm::lifeline::WatchView::open_at(&self.path) {
+            Some(view) => {
+                let view = Arc::new(view);
+                self.view.replace(|slot| *slot = Some(view));
+                None
+            }
+            // Looked for again a while later, as a cycle that opens it itself does.
+            None => Some(DAEMON_LOOK_EVERY),
+        }
+    }
 }
 
 /// How often, at most, the cycles say they missed their deadline.
@@ -1822,7 +1869,7 @@ impl Cycle {
         cycle.daemon_bell = crate::directory::Directory::of(component.domain().shm_dir()).ok();
         let beat = crom_shm::lifeline::WatchView::path(component.domain().shm_dir());
         // Opened now, as the inputs do: a daemon already there costs no call between cycles.
-        cycle.daemon.view = crom_shm::lifeline::WatchView::open_at(&beat);
+        cycle.daemon.view = crom_shm::lifeline::WatchView::open_at(&beat).map(Arc::new);
         if cycle.daemon.view.is_none() {
             cycle.daemon.tried = Some(Instant::now());
         }
@@ -2041,18 +2088,42 @@ impl Cycle {
         true
     }
 
+    // A real-time cycle whose daemon was not there yet leaves looking for it to the discoverer
+    // of its process (D-186). If the discoverer cannot be joined it looks itself, as before.
+    fn look_for_beat_elsewhere(&mut self) {
+        let (Some(beat), None, None) = (&self.daemon.beat, &self.daemon.view, &self.daemon.looker) else { return };
+        let Some(base) = beat.parent() else { return };
+        let looker = Arc::new(BeatLooker {
+            path: beat.clone(),
+            view: crom_shm::exchange::Published::new(None, None),
+            tried: std::sync::Mutex::new(None),
+        });
+        let job: Arc<dyn crom_shm::discoverer::Job> = looker.clone();
+        if let Ok(domain) = crom_shm::discoverer::join(base, &job) {
+            self.daemon.looker = Some((looker, domain));
+        }
+    }
+
     // Whether the daemon of the domain is still there (Aud-9): its beat in shared memory,
     // read without a system call. Said when it goes (after the schedule's time) and when it
     // comes back; a reaction other than a warning acts as on a stale input.
     fn watch_daemon(&mut self) {
         let Some(beat) = &self.daemon.beat else { return };
         if self.daemon.view.is_none() {
-            // Opening is a system call: tried at most every few seconds, until it is there.
-            if self.daemon.tried.is_some_and(|at| at.elapsed() < DAEMON_LOOK_EVERY) {
-                return;
+            if let Some((looker, _)) = &self.daemon.looker {
+                // Of a real-time cycle: what the discoverer found, if it found it (a load).
+                self.daemon.view = looker.view.read(Clone::clone);
+                if self.daemon.view.is_none() {
+                    return;
+                }
+            } else {
+                // Opening is a system call: tried at most every few seconds, until it is there.
+                if self.daemon.tried.is_some_and(|at| at.elapsed() < DAEMON_LOOK_EVERY) {
+                    return;
+                }
+                self.daemon.tried = Some(Instant::now());
+                self.daemon.view = crom_shm::lifeline::WatchView::open_at(beat).map(Arc::new);
             }
-            self.daemon.tried = Some(Instant::now());
-            self.daemon.view = crom_shm::lifeline::WatchView::open_at(beat);
         }
         let Some(view) = &self.daemon.view else { return };
         let (miss, after) = self.schedule.daemon_lost;
@@ -2090,10 +2161,6 @@ impl Cycle {
     // grid reached less than half a period ago is taken: the thread of an activity comes a
     // little after the origin of its run; one later starts at the next instant.
     fn grid_start(&self) -> Instant {
-        // A stage begins with the cycle that drives it, which keeps the grid and the place.
-        if self.driven {
-            return Instant::now();
-        }
         let (origin, offset) = match (&self.planned, self.run_origin) {
             (Some(crate::schedule::Entry::Order { offset, .. }), _) => (0, *offset),
             (_, Some(origin)) => (self.mono_ns(origin), self.schedule.offset),
@@ -2221,6 +2288,8 @@ impl Cycle {
                 if let Some(e) = failure {
                     return Err(e);
                 }
+                // From now on it opens no file: the discoverer looks for the beat (D-186).
+                self.look_for_beat_elsewhere();
                 match RealTime::enter(priority, executor.cpus.first().copied()) {
                     Ok(entered) => {
                         self.report.realtime = Some(entered.priority());

@@ -78,8 +78,15 @@ fn the_writer_wakes_a_watcher_that_sleeps_on_several_slots() {
         let woke = Watcher::wait_any(&mut watchers, &seen, None, None, &[], Duration::from_secs(60)).unwrap();
         (woke, started.elapsed())
     });
-    // Asleep in the kernel, then woken by the second slot's writer.
+    // Asleep in the kernel, then woken by the second slot's writer once its table has the
+    // watcher (D-170): before that, the watcher sleeps on the registry, and the writer wakes
+    // nobody (a loaded machine runs the discoverer later; 16.18: ordered by what it says).
     wait_until_blocked(&dir, 2);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while second.scanned_readers() < 1 {
+        assert!(Instant::now() < deadline, "the discoverer never took the watcher");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     second.set(b"y", 1).unwrap();
     let (woke, took) = sleeper.join().unwrap();
     assert!(woke && took < PROMPT, "{woke} after {took:?}");
