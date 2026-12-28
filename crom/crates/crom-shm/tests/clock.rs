@@ -243,10 +243,13 @@ fn whoever_waits_for_an_instant_is_woken_when_it_comes() {
     let dir = Dir::new();
     let clock = ClockReader::open(&dir.0).unwrap();
     let source = ClockWriter::claim(&dir.0, ClockSource::Simulation, T0, 0.0).unwrap().unwrap();
+    // The source says its words once the sleeper is there (it may start late on a loaded
+    // machine), and the time is counted from before that.
+    let (begun, there) = (Instant::now(), std::sync::atomic::AtomicBool::new(false));
     std::thread::scope(|scope| {
         // Time stands still: the sleeper wakes at every word of the source, and not before.
         let sleeper = scope.spawn(|| {
-            let begun = Instant::now();
+            there.store(true, std::sync::atomic::Ordering::SeqCst);
             let mut wakes = 0;
             while clock.now_ns() < T0 + 30 * MS {
                 clock.sleep_until(T0 + 30 * MS, Duration::from_secs(10)).unwrap();
@@ -254,6 +257,9 @@ fn whoever_waits_for_an_instant_is_woken_when_it_comes() {
             }
             (wakes, begun.elapsed())
         });
+        while !there.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         for tick in 1..=3 {
             std::thread::sleep(Duration::from_millis(30));
             source.set(T0 + tick * 10 * MS, 0.0);
