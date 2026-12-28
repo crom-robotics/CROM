@@ -7569,6 +7569,33 @@ recovers (it falls behind and counts, it never blocks a writer).
   before D-175), once on a latest-only one in a run whose router logged an RX "decoding error"
   on the link between routers; where the bytes change (the lent buffer, D-115, or the link) is
   not known yet. A topic with `integrity` (D-110) refuses such a message.
+- **Slow comebacks after short cuts, and what grew** (2026-12-28). Two more findings of the
+  full level, both of the bench or of Zenoh, none of CROM's own paths:
+  - A cut of 1 s took 10 to 20 s to come back (seeds 2 and 3, cut 16). Counters of both daemons
+    every half second (`CROM_STATS_PERIOD`, now stamped, and `puts_waited`) showed data flowing
+    on both sides right after the heal, the gateway never waiting to put; `ss` in router a's
+    namespace showed the link's TCP window at 1 to 4 segments after the cut, regained over some
+    12 s, against 10 to 15 before: the bench offered some 300 KB/s on a link that carries about
+    that under its netem profiles, so after any loss the link fell behind its load and what
+    queued behind the backlog (the answers of services and goals) waited. The bench now sends
+    its big topic at 2 Hz instead of 5 (some 64 KB/s, under half the link): the same cuts come
+    back in 2.7 and 4.4 s.
+  - Twice a link remade after a long cut stayed broken until the next remake (seed 7, 48 s;
+    seeds 2 and 3, 36 to 52 s): router a connected to router b twice within 0.6 s after one
+    close ("Successfully connected to configured peer" twice), and router b then dropped what
+    came ("zenoh::bug: Unknown source ZID", 16 000 to 18 600 times) until the next close and
+    connect mended it. It is `rmw_zenohd`'s (Zenoh 1.10.1), outside CROM; open: report it to
+    Zenoh with these logs (asking fmrico before posting), and look for a configuration that
+    avoids the second connect. The bench keeps failing on it, as it must.
+  - What grew (cromd threads 19 to 25, descriptors 41 to 49; router b 9 to 11 threads) was, by
+    the names the bench now gives (threads by pool, descriptors by kind, at the floors), the
+    gateway's bridges for the other side (`cromd-forward`, `cromd-requests`, reply topics),
+    which it rightly lets go while a cut takes the other side away (nobody outside listens,
+    D-14) and makes again after: the quietest sample of the first half was in a cut. The bench
+    leaves the spans from a cut to everything being back out of that check; three full runs
+    since show no growth, routers included. In `ros2_bridge_load` the clients of the first phase
+    stayed alive through the second, and the daemon held their reply topics: they now leave
+    once judged.
 - **A router configuration for links that are cut** is documented (`docs/features.md`, "When
   the link between machines is cut"): what `wait_before_close` does, its trade-off (a longer
   one rides through longer cuts with nothing lost while the router holds whatever else goes to
