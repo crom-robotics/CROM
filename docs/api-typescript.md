@@ -719,7 +719,8 @@ What needs either is not offered, by design:
 - **Work with no step in progress** (`when_quiet`): the core does it in the thread that drives
   the life cycle, and only there takes the transitions it makes. In TypeScript that is a
   thread of CROM, which cannot call JavaScript. A component that configures itself again ends
-  its run, does it (`transition()`, `set()`) and runs again.
+  its run, does it (`transition()`, `set()`) and runs again. Nor, for the same reason, work in
+  quiet waited for (`in_quiet`, D-180).
 - **`follow` with code** (`follow_with`): the code of a follower would be called by the
   thread of its leader; it goes in the `onTransition` of the leader.
 - **A node of ROS 2 in the same process**: `ros2_with_crom` puts an executor of ROS 2 and a

@@ -1339,6 +1339,8 @@ pub struct Cycle {
     follows: bool,
     // A step of the group counted in, from the moment it is let start to its end.
     entered: bool,
+    // The step of a group this thread ran before this one entered (D-180).
+    outer_step: usize,
     // This cycle holds the steps of the group out while a transition is made (D-87).
     holding: bool,
     // Ends these cycles when another activity of the same run ends (D-87).
@@ -1480,7 +1482,7 @@ impl Drop for Cycle {
                 life.driver_ended();
             }
             if !self.follows {
-                life.drop_work();
+                life.drop_work(&self.label);
             }
         }
         if let Some((names, name)) = self.held_name.take() {
@@ -1610,6 +1612,7 @@ impl Cycle {
             life: None,
             follows: false,
             entered: false,
+            outer_step: 0,
             holding: false,
             together: None,
             rollback: None,
@@ -2188,7 +2191,11 @@ impl Cycle {
                 if let Some((seq, _)) = self.status.as_ref().and_then(|status| status.take()) {
                     self.answer(Asker::Mailbox(seq), TRANSITION_INVALID);
                 }
-            } else if let Some(transition) = self.next_transition() {
+            } else if let Some(transition) = {
+                // This thread makes its transitions and does its quiet work (D-180).
+                self.works_here();
+                self.next_transition()
+            } {
                 return Ok(Begin::Transition(transition));
             } else {
                 self.quiet_work();
@@ -2493,6 +2500,14 @@ impl Cycle {
         }
         self.advance(CYCLE_HELD);
         Ok(Begin::Held(tick))
+    }
+
+    /// The thread that calls this one makes the transitions of its group and does its quiet
+    /// work (D-180), if these cycles lead its life cycle.
+    pub(crate) fn works_here(&self) {
+        if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
+            life.works_here();
+        }
     }
 
     // Does what was left for a moment with no step of the group in progress (D-147), and
@@ -2864,6 +2879,9 @@ impl Cycle {
         }
         let entry = life.enter_step();
         self.entered = entry == Entry::Entered;
+        if self.entered {
+            self.outer_step = crate::group::step_began(life);
+        }
         entry
     }
 
@@ -2924,6 +2942,7 @@ impl Cycle {
         if std::mem::take(&mut self.entered) {
             if let Some(life) = &self.life {
                 life.leave_step();
+                crate::group::step_ended(self.outer_step);
             }
         }
     }

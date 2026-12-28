@@ -97,7 +97,7 @@ pub const CROM_ERR_UNANSWERED: crom_status_t = 11;
 pub const CROM_ERR_WOULD_BLOCK: crom_status_t = 12;
 /// A transform between two frames is not known, or not at the instant asked for.
 pub const CROM_ERR_TRANSFORM: crom_status_t = 13;
-/// The system is sealed and this is not in what was sealed.
+/// The system is sealed and this is not in what was sealed, or the run it was for is over.
 pub const CROM_ERR_CLOSED: crom_status_t = 14;
 /// A port used outside the activity it belongs to.
 pub const CROM_ERR_ACTIVITY: crom_status_t = 15;
@@ -1008,7 +1008,8 @@ pub extern "C" fn crom_transition_name(transition: i32) -> *const c_char {
     })
 }
 
-/// Work to do with no step in progress: a status other than `CROM_OK` ends the run.
+/// Work to do with no step in progress: a status other than `CROM_OK` ends the run if it was
+/// left (`crom_component_when_quiet`), and is returned if it was waited for (`_in_quiet`).
 pub type crom_quiet_fn = unsafe extern "C" fn(context: *mut c_void) -> crom_status_t;
 /// Frees what a work was given.
 pub type crom_drop_fn = unsafe extern "C" fn(context: *mut c_void);
@@ -1025,9 +1026,14 @@ struct Work {
 unsafe impl Send for Work {}
 
 impl Work {
-    fn run(self) -> Result<(), crom::Error> {
+    // Calls the caller's code: its status.
+    fn status(self) -> crom_status_t {
         // SAFETY: the caller's code, given what it asked for, once.
-        let status = unsafe { (self.code)(self.context) };
+        unsafe { (self.code)(self.context) }
+    }
+
+    fn run(self) -> Result<(), crom::Error> {
+        let status = self.status();
         if status == CROM_OK {
             Ok(())
         } else {
@@ -1060,6 +1066,33 @@ pub unsafe extern "C" fn crom_component_when_quiet(
         let work = Work { code, free, context };
         component.locked().when_quiet(move || work.run());
         Ok(())
+    })
+}
+
+/// Does `work` as `crom_component_when_quiet` does and waits for it (ABI 1.14, D-180): its
+/// status. The component is not held meanwhile: the work may use it.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_in_quiet(
+    component: *mut crom_component_t,
+    work: Option<crom_quiet_fn>,
+    context: *mut c_void,
+    timeout_ns: i64,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library.
+        let component = unsafe { shared(component, "component")? };
+        let code = work.ok_or_else(|| argument("work is null"))?;
+        let timeout = u64::try_from(timeout_ns)
+            .ok()
+            .filter(|ns| *ns > 0)
+            .ok_or_else(|| argument("timeout_ns must be positive"))?;
+        let transitions = component.locked().transitions()?;
+        // Never run once this returns: the caller's context needs to live no longer.
+        let work = Work { code, free: None, context };
+        match transitions.in_quiet(move || Ok(work.status()), std::time::Duration::from_nanos(timeout))? {
+            CROM_OK => Ok(()),
+            status => Err(Fail(status, format!("its work in quiet gave status {status}"))),
+        }
     })
 }
 

@@ -68,9 +68,6 @@ pub struct Owner {
     id: u64,
     name: String,
     running: AtomicBool,
-    // The runs that have it (`crom::run`), from before their first transition to after their
-    // threads ended: it runs for what it shares meanwhile, whether its thread started yet or not.
-    in_run: AtomicU32,
     // The thread that runs it, as a lock it takes says (`PiLock::holder`): 0 while none.
     thread: AtomicU32,
     // Where the description of the program says it (D-98: what it shares).
@@ -84,6 +81,8 @@ pub struct Owner {
     // Its step was handed over to code outside the threads of CROM (`crate::turns`), whose
     // thread writes its outputs while the one of the activity waits for the answer.
     lent: AtomicBool,
+    // A run took it: from before its thread is let go until the run ends (D-179).
+    taken: AtomicBool,
 }
 
 /// Where an activity is in the description of the program (`--crom-describe`).
@@ -102,13 +101,13 @@ impl Owner {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             name: name.to_string(),
             running: AtomicBool::new(false),
-            in_run: AtomicU32::new(0),
             thread: AtomicU32::new(0),
             described,
             several: AtomicBool::new(false),
             of: None,
             components: Mutex::new(Vec::new()),
             lent: AtomicBool::new(false),
+            taken: AtomicBool::new(false),
         })
     }
 
@@ -154,10 +153,15 @@ impl Owner {
         self.id
     }
 
-    // Whether it runs, for what it shares (8.9): while a run that has it lasts, from before
-    // its first transition to after every thread of it ended, or while a thread runs it.
+    // Whether it runs now.
     pub(crate) fn runs(&self) -> bool {
-        self.in_run.load(Ordering::Acquire) > 0 || self.running.load(Ordering::Acquire)
+        self.running.load(Ordering::Acquire)
+    }
+
+    // Whether a run has it, its thread let go or about to be (D-179): what it shares is its
+    // from then on, also during the first transitions of its components.
+    pub(crate) fn taken(&self) -> bool {
+        self.taken.load(Ordering::Acquire) || self.runs()
     }
 
     /// Whether this thread may write a port of this activity: its own thread, or anybody
@@ -201,27 +205,6 @@ impl Drop for Lent<'_> {
 /// The activity this thread runs, 0 for none.
 pub(crate) fn current() -> u64 {
     CURRENT.with(Cell::get)
-}
-
-// While it lives, a run has these activities and chains: they run for what they share (8.9),
-// whether their threads started yet or not, until every thread of the run ended.
-struct InRun(Vec<Arc<Owner>>);
-
-impl InRun {
-    fn enter(owners: Vec<Arc<Owner>>) -> Self {
-        for owner in &owners {
-            owner.in_run.fetch_add(1, Ordering::AcqRel);
-        }
-        InRun(owners)
-    }
-}
-
-impl Drop for InRun {
-    fn drop(&mut self) {
-        for owner in &self.0 {
-            owner.in_run.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
 }
 
 // Marks this thread as the one of an activity while it lives.
@@ -1363,6 +1346,8 @@ fn drive_all(
     for driver in &mut drivers {
         driver.cycle.end_with(&together);
         driver.cycle.set_role("drives the life cycle");
+        // This thread drives them all: known before the first transition of any (D-180).
+        driver.cycle.works_here();
     }
     // Several components: one cycle of this thread drives each of them in turn.
     let mut whole = if drivers.len() > 1 {
@@ -1383,15 +1368,32 @@ fn drive_all(
     let chain_count = chains.len();
     let mut ready: Vec<Option<Work<'_, '_>>> = ready.into_iter().map(|(_, work, _)| Some(work)).collect();
     let mut chains: Vec<Option<Chain<'_>>> = chains.into_iter().map(Some).collect();
-    // From here, before any thread starts or any transition is made, until all ended: they run.
-    let owners =
-        ready.iter().flatten().map(|w| w.owner().clone()).chain(chains.iter().flatten().map(|l| l.owner.clone()));
-    let _in_run = InRun::enter(owners.collect());
     let here = match (here_at, chain_here_at) {
         (Some(i), _) => ready[i].take().map(Here::Work),
         (None, Some(i)) => chains[i].take().map(|l| Here::Steps(Box::new(l))),
         _ => None,
     };
+    // Every activity and chain of the run is taken by it from now (D-179): its guarded states
+    // are its own also in the first transitions, before its thread runs.
+    struct Taken(Vec<Arc<Owner>>);
+    impl Drop for Taken {
+        fn drop(&mut self) {
+            for owner in &self.0 {
+                owner.taken.store(false, Ordering::Release);
+            }
+        }
+    }
+    let mut owners: Vec<Arc<Owner>> = ready.iter().flatten().map(|w| w.owner().clone()).collect();
+    owners.extend(chains.iter().flatten().map(|c| c.owner.clone()));
+    match &here {
+        Some(Here::Work(w)) => owners.push(w.owner().clone()),
+        Some(Here::Steps(c)) => owners.push(c.owner.clone()),
+        None => {}
+    }
+    for owner in &owners {
+        owner.taken.store(true, Ordering::Release);
+    }
+    let _taken = Taken(owners);
     let gate = Gate::default();
     std::thread::scope(|threads| {
         // One thread per piece of work, activities first and then chains, in the order given;
@@ -1754,24 +1756,6 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
-
-    // An activity runs for what it shares from the start of its run, before its thread does:
-    // the transitions a run makes first were let use a state of others when they came before
-    // the threads (activities.rs, 6 runs in 10 on a loaded machine).
-    #[test]
-    fn an_activity_of_a_run_runs_for_what_it_shares_before_its_thread_starts() {
-        let owner = super::Owner::new("inrun", super::Described::Cycle(None));
-        let state = crate::Guarded::new("inrun_state", 0u64, &[&owner]).unwrap();
-        assert!(!owner.runs() && state.with(|_| ()).is_ok(), "before its run: anybody's");
-        let run = super::InRun::enter(vec![owner.clone()]);
-        assert!(owner.runs(), "its run began, its thread not");
-        assert!(matches!(state.with(|_| ()), Err(Error::Activity { .. })), "refused to another thread");
-        let again = super::InRun::enter(vec![owner.clone()]);
-        drop(run);
-        assert!(owner.runs(), "while one run that has it lasts");
-        drop(again);
-        assert!(!owner.runs() && state.with(|_| ()).is_ok(), "after its runs: anybody's again");
-    }
 
     // A thread that cannot be made, at any place of the run (D-168): the run ends with an
     // error at once, no step runs, and every thread already made ends (the run returns).

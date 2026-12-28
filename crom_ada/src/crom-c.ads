@@ -141,6 +141,14 @@ private package Crom.C is
       Context      : System.Address) return int
      with Import, Convention => C, External_Name => "crom_component_when_quiet";
 
+   --  (1.14) Work with no step in progress, waited for (D-180): its status.
+   function Component_In_Quiet
+     (Component  : System.Address;
+      Work       : Quiet_Fn;
+      Context    : System.Address;
+      Timeout_Ns : Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_component_in_quiet";
+
    function Component_State (Component : System.Address; State : access Integer_32) return int
      with Import, Convention => C, External_Name => "crom_component_state";
 
