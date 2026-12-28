@@ -4303,7 +4303,7 @@ before this change too (measured against the core of 5fe3170); the Ada test T67 
 
 ### 8.33 A late real-time cycle says why it was late (D-184)
 
-**Status.** Accepted (fmrico, 2026-12-28).
+**Status.** Implemented (accepted by fmrico, 2026-12-28).
 
 **The problem.** A real-time cycle of the lifecycle tests (priority 80, an empty step, 1 ms)
 was once 13 ms late and skipped 12 periods while the machine ran the whole suite with other
@@ -4342,6 +4342,22 @@ time the warning is the one of today.
 **Rejected.** Reading the counters every cycle (one system call per cycle: against SR-30). A
 watching thread that samples the real-time thread at its deadline (it would wake at the rate of
 the cycles: against 3.3, "light").
+
+**As implemented.** `crom_shm::rt::ThreadSched` opens `/proc/thread-self/schedstat` when a
+cycle enters real time and reads it with one `pread` into a buffer on the stack (nothing
+allocated); a real-time cycle reads it again only when it says a late cycle (at once, then at
+most every 10 s), and judges the worst late cycle since the last warning: its step took its
+deadline (`LATE_OWN_WORK`, the step's length), or the time it waited runnable since then is at
+least half of what it spent away from its step (`LATE_PREEMPTED`, that wait), or else it was
+woken late (`LATE_WOKEN_LATE`, the time away). The line says it ("; its own work took 3.1 ms",
+"; it waited 12 ms for its processor (a thread of more priority, or real-time throttling)",
+"; it was woken 2 ms late (the kernel)") and so does the black box, which keeps the line; the
+status page carries `late_cause` and `late_cause_ns` (words 25 and 26, room the earlier
+versions left at zero), and so do the picture (26 numbers; older ones read none) and
+`crom ps --json` (`late_cause`, `late_cause_s`). A cycle with no real time says the line as
+before. `no_syscalls.rs::a_late_real_time_cycle_reads_its_figures_once_to_say_why` (one read
+with each line, none otherwise, and the cause in the page); every test of `no_syscalls.rs`
+allows a read of the figures only with a late line.
 
 ### 8.34 The cycles of a chain begin when its components are at work (D-183)
 

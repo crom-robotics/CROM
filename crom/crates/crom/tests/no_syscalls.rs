@@ -196,6 +196,7 @@ mod watch {
             (libc::SYS_openat, "openat"),
             (libc::SYS_read, "read"),
             (libc::SYS_write, "write"),
+            (libc::SYS_pread64, "pread64"),
             (libc::SYS_close, "close"),
             (libc::SYS_munmap, "munmap"),
             (libc::SYS_madvise, "madvise"),
@@ -294,6 +295,20 @@ fn until_watched(dir: &str) {
         assert!(start.elapsed() < Duration::from_secs(5), "the watcher never took the writers");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+// What saying a late cycle takes: the line (a write) and, for a real-time cycle, its thread's
+// figures, read once for its cause (D-184): never a read without the line.
+fn says_late(nr: i64) -> bool {
+    nr == watch::sys(libc::SYS_write) || nr == watch::sys(libc::SYS_pread64)
+}
+
+// The lines said and the figures read among `calls`: a read only with a line, one line at most.
+fn late_lines(calls: &[i64]) -> (usize, usize) {
+    let count = |n: libc::c_long| calls.iter().filter(|&&nr| nr == watch::sys(n)).count();
+    let (said, read) = (count(libc::SYS_write), count(libc::SYS_pread64));
+    assert!(read <= said && said <= 1, "{said} lines, {read} reads of the thread's figures");
+    (said, read)
 }
 
 // The calls made, by name, apart from those `allowed` lets through.
@@ -400,7 +415,7 @@ fn the_cycles_of_a_component_make_no_system_calls_but_to_wait() {
     let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_write)).count();
     assert!(said == 0 || (steps.1 > 0 && said == 1), "{said} lines for {} late cycles", steps.1);
     assert_eq!(
-        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_write)),
+        unexpected(&calls, |nr| watch::sleeps(nr) || (says_late(nr) && late_lines(&calls).0 <= 1)),
         Vec::<String>::new(),
         "a cycle made system calls (opened: {:?})",
         watch::OPENED.lock().unwrap()
@@ -467,10 +482,71 @@ fn a_late_cycle_says_so_without_waiting_for_the_console() {
     let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_write)).count();
     assert!(said <= 1, "{said} lines");
     assert_eq!(
-        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_write)),
+        unexpected(&calls, |nr| watch::sleeps(nr) || (says_late(nr) && late_lines(&calls).0 <= 1)),
         Vec::<String>::new(),
         "a late cycle waited to say so"
     );
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A late real-time cycle says its cause (D-184): its thread's figures, read once when it says
+// the line, never in a cycle that was not late; and its status page carries the cause.
+// Verifies SR-30.
+#[test]
+fn a_late_real_time_cycle_reads_its_figures_once_to_say_why() {
+    let dir = format!("/dev/shm/crom-nosyscall-{}-cause", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let c = component(&dir, "node");
+    let schedule = Schedule::every(Duration::from_millis(2))
+        .deadline(Duration::from_millis(1))
+        .realtime(crom::Realtime::IfPermitted)
+        .handle_signals(false);
+    let (((late, rt), page), calls) = watch::calls(|gate| {
+        let mut cycle = Cycle::for_component(&c, schedule).unwrap();
+        let mut one = |n: u32| match cycle.begin(&mut ()).unwrap() {
+            Begin::Step(_) => {
+                // Its own work past the deadline, on the clock that makes no system call.
+                if n == 4 {
+                    let start = std::time::Instant::now();
+                    while start.elapsed() < Duration::from_millis(3) {}
+                }
+                cycle.end(&mut ());
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        one(0);
+        one(1);
+        gate.on();
+        for n in 2..8 {
+            one(n);
+        }
+        gate.off();
+        let report = cycle.report();
+        // Its page, while it is there.
+        let page = crom_shm::scan_status(&c.domain().status_dir())
+            .unwrap()
+            .into_iter()
+            .map(|(_, i)| i.status)
+            .find(|s| s.late_cause != crom_shm::LATE_UNKNOWN);
+        drop(cycle);
+        ((report.deadline_misses, report.realtime.is_some()), page)
+    });
+    assert!(late >= 1, "the busy step was late");
+    assert_eq!(
+        unexpected(&calls, |nr| watch::sleeps(nr) || says_late(nr)),
+        Vec::<String>::new(),
+        "a late cycle made other calls to say why"
+    );
+    let (said, read) = late_lines(&calls);
+    // In real time the line says why (here, or in the first cycles of a loaded machine).
+    assert!(!rt || read == said, "{said} lines, {read} reads");
+    if rt && said == 1 {
+        assert!(
+            page.is_some_and(|s| s.late_cause == crom_shm::LATE_OWN_WORK && s.late_cause_ns >= 3_000_000),
+            "{page:?}"
+        );
+    }
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -556,7 +632,7 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
     let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_write)).count();
     assert!(said == 0 || (steps.1 > 0 && said == 1), "{said} lines for {} late cycles", steps.1);
     assert_eq!(
-        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_write)),
+        unexpected(&calls, |nr| watch::sleeps(nr) || (says_late(nr) && late_lines(&calls).0 <= 1)),
         Vec::<String>::new(),
         "a real-time cycle made system calls while others came and went"
     );
@@ -792,7 +868,7 @@ fn a_guarded_state_free_makes_no_system_calls() {
     let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_write)).count();
     assert!(said <= 1, "{said} lines");
     assert_eq!(
-        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_write)),
+        unexpected(&calls, |nr| watch::sleeps(nr) || (says_late(nr) && late_lines(&calls).0 <= 1)),
         Vec::<String>::new(),
         "with() in a real-time step made system calls"
     );

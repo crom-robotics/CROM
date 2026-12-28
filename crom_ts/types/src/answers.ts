@@ -9,7 +9,7 @@ export interface PsAnswer { version: 1; daemon: boolean; nodes: PsNode[]; silent
 export interface PsNode { node: string; where: string; pid: number | null; alive: boolean; inputs: number; outputs: number; services: number; retries: number; lost: number; cycle: CycleStatus | null; }
 
 /** Cycle counters and timing from the status page. Timing values are in seconds. */
-export interface CycleStatus { state: string; lifecycle: string | null; rt_priority: number | null; period: number; deadline: number; cycle: number; steps: number; held: number; withheld: number; deadline_misses: number; skipped: number; last_step: number; max_step: number; last_late: number; max_late: number; lock_waits: number; lock_max_wait: number; lock_max_hold: number; allocations: number | null; lost: number; busy: number; cause: string | null; role: string | null; }
+export interface CycleStatus { state: string; lifecycle: string | null; rt_priority: number | null; period: number; deadline: number; cycle: number; steps: number; held: number; withheld: number; late_cause: string | null; late_cause_s: number; deadline_misses: number; skipped: number; last_step: number; max_step: number; last_late: number; max_late: number; lock_waits: number; lock_max_wait: number; lock_max_hold: number; allocations: number | null; lost: number; busy: number; cause: string | null; role: string | null; }
 
 /** A machine that did not respond and how long it has been unreachable, if known. */
 export interface SilentMachine { host: string; gone_for: number | null; why: string; }

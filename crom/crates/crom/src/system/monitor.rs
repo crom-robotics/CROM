@@ -612,6 +612,16 @@ pub fn ps_json(view: &View) -> String {
     crate::system::shape::say(&crate::system::shape::PS, &answer)
 }
 
+// The cause of the worst late real-time cycle last said (D-184), as `--json` names it.
+fn late_cause_name(cause: u64) -> &'static str {
+    match cause {
+        crom_shm::LATE_PREEMPTED => "preempted",
+        crom_shm::LATE_OWN_WORK => "own work",
+        crom_shm::LATE_WOKEN_LATE => "woken late",
+        _ => "",
+    }
+}
+
 fn cycle_json(c: &CycleRow) -> Value {
     let s = &c.status;
     let seconds = |ns: u64| Value::Num(ns as f64 / 1e9);
@@ -627,6 +637,8 @@ fn cycle_json(c: &CycleRow) -> Value {
         ("steps", int(s.steps)),
         ("held", int(s.held)),
         ("withheld", int(s.withheld)),
+        ("late_cause", text(late_cause_name(s.late_cause))),
+        ("late_cause_s", seconds(s.late_cause_ns)),
         ("deadline_misses", int(s.deadline_misses)),
         ("skipped", int(s.skipped)),
         ("last_step", seconds(s.last_step_ns)),
