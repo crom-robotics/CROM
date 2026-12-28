@@ -8769,7 +8769,9 @@ The design, point by point:
    transition or stop. (Until 2026-12-25 `crom_bridge_next` waited in the libuv pool; see
    "No run in the pool of libuv" in 8.25.) JavaScript runs the step on the Node thread and answers with
    `crom_bridge_done(bridge, status)`, which does not wait (for a transition, the status
-   says whether it is accepted). The cycle thread then does `end` or `transition_done`.
+   says whether it is accepted; for a step, whether the run goes on: a step that asked to
+   stop says it with its answer, so no other step starts in between). The cycle thread then
+   does `end` or `transition_done`.
    The functions are `crom_bridge_start`, `crom_bridge_next`, `crom_bridge_done`,
    `crom_bridge_stop`, `crom_bridge_destroy`. Deadlines, lockstep, hand-overs, transitions
    and the per-cycle input snapshot are the same as in every language, because the snapshot
@@ -10333,7 +10335,9 @@ and the runtime disagreeing about the same cycle. The causes were in how CROM wa
   port accepted is what every binding shows: the `acceptance` row (D-166).
 - **Under load.** The battery runs its timing-sensitive suites again with background load
   (16.20). The load-sensitive failures seen so far were tests that assumed timing (fixed: the
-  window of missed deadlines and the schedule of `Rate` are judged on a clock of their own) or
+  window of missed deadlines and the schedule of `Rate` are judged on a clock of their own; a
+  test that a wait leaves the event loop of Node free asserts that it ran meanwhile, not how
+  often) or
   defects (fixed: a parameter was counted as changed after its answer was given, so whoever was
   answered could still read the value before).
 
