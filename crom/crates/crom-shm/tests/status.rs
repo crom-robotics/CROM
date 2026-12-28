@@ -53,6 +53,8 @@ fn all(value: u64) -> CycleStatus {
         lost: value,
         busy: value,
         withheld: value,
+        late_cause: 0,
+        late_cause_ns: 0,
     }
 }
 
@@ -96,6 +98,8 @@ fn what_is_written_is_what_is_read() {
         lost: 6,
         busy: 7,
         withheld: 8,
+        late_cause: 0,
+        late_cause_ns: 0,
     };
     writer.write(&status);
     assert_eq!(read_status(writer.path()).unwrap().unwrap().status, status);

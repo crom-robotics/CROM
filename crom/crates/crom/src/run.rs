@@ -1427,6 +1427,12 @@ pub struct Cycle {
     // The schedule started afresh: it starts again once the ports did their bookkeeping.
     restarted: bool,
     warned: (Option<Instant>, u64, Duration),
+    // Of the worst late cycle since the last warning: how long its step took (D-184).
+    warned_step: Duration,
+    // A real-time cycle's thread figures (run, waited for a processor), as of its start or its
+    // last warning; and the cause the last warning gave (`crom_shm::LATE_*`, ns).
+    sched: Option<(crom_shm::rt::ThreadSched, (u64, u64))>,
+    late_cause: (u64, u64),
     // The longest wait for a guarded state of the last step, and of the worst late cycle
     // since the last warning (D-98).
     step_wait: Option<crate::guarded::Wait>,
@@ -1663,6 +1669,9 @@ impl Cycle {
             idled: false,
             restarted: false,
             warned: (None, 0, Duration::ZERO),
+            warned_step: Duration::ZERO,
+            sched: None,
+            late_cause: (crom_shm::LATE_UNKNOWN, 0),
             step_wait: None,
             warned_wait: None,
             locks: (0, 0, 0),
@@ -1955,6 +1964,8 @@ impl Cycle {
             lost: self.lost,
             busy: self.busy,
             withheld: self.report.withheld,
+            late_cause: self.late_cause.0,
+            late_cause_ns: self.late_cause.1,
             // The processor the cycles are tied to, plus one (D-134).
             cpu: self
                 .rt
@@ -2165,6 +2176,8 @@ impl Cycle {
                     Ok(entered) => {
                         self.report.realtime = Some(entered.priority());
                         self.rt = Some(rt::Kept::realtime(entered));
+                        // What a late cycle says of its cause is measured from here (D-184).
+                        self.sched = crom_shm::rt::ThreadSched::open().and_then(|s| s.read().map(|base| (s, base)));
                     }
                     Err(e) if executor.policy == crate::contract::Policy::Required => return Err(Error::Io(e)),
                     // Allowed to go on without it: the report says so.
@@ -3476,6 +3489,7 @@ impl Cycle {
             self.warned.1 += 1;
             if took >= self.warned.2 {
                 self.warned.2 = took;
+                self.warned_step = self.last_step;
                 self.warned_wait = self.step_wait.clone();
             }
         }
@@ -3483,15 +3497,22 @@ impl Cycle {
         let due = self.warned.0.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY);
         if self.warned.1 > 0 && due {
             let (n, worst) = (self.warned.1, self.warned.2);
+            // A real-time cycle says why, when its thread's figures can say it (D-184).
+            if let Some(cause) = self.late_cause_of(worst) {
+                self.late_cause = cause;
+            }
+            let cause = self.sched.as_ref().map(|_| self.late_cause);
             let text = line(format_args!(
-                "{n} cycle(s) over their deadline of {} (the worst took {}{}; said at most every {} s)",
+                "{n} cycle(s) over their deadline of {} (the worst took {}{}{}; said at most every {} s)",
                 DurationText(self.watched_deadline()),
                 DurationText(Duration::from_micros(u64::try_from(worst.as_micros()).unwrap_or(0))),
                 WaitText(self.warned_wait.as_ref()),
+                LateCauseText(cause),
                 WARN_EVERY.as_secs()
             ));
             self.say(Kind::Late, crate::log::Level::Warn, text.as_str());
             self.warned = (Some(now), 0, Duration::ZERO);
+            self.warned_step = Duration::ZERO;
             self.warned_wait = None;
         }
         if missed && miss != Miss::Warn && self.misses.count_ones() >= after && self.state == State::Active {
@@ -3502,6 +3523,27 @@ impl Cycle {
             ));
             self.react(miss, cause.as_str(), Stop::DeadlineMissed);
         }
+    }
+
+    // Why the worst late cycle since the last warning was late, from its thread's figures:
+    // its own work (its step took its deadline), a processor it waited for (a thread of more
+    // priority, or real-time throttling), or a wake-up that came late (the kernel). One read,
+    // only when it already warns; `None` without the figures (D-184).
+    fn late_cause_of(&mut self, worst: Duration) -> Option<(u64, u64)> {
+        let (sched, base) = self.sched.as_mut()?;
+        let now = sched.read()?;
+        let waited = now.1.saturating_sub(base.1);
+        *base = now;
+        let ns = crom_shm::ns_of;
+        let (step, deadline) = (ns(self.warned_step), ns(self.watched_deadline()));
+        let away = ns(worst).saturating_sub(step);
+        Some(if step >= deadline {
+            (crom_shm::LATE_OWN_WORK, step)
+        } else if waited > 0 && waited >= away / 2 {
+            (crom_shm::LATE_PREEMPTED, waited)
+        } else {
+            (crom_shm::LATE_WOKEN_LATE, away)
+        })
     }
 
     // What its steps are watched against: its deadline, or how often it looks when it has none.
@@ -4768,6 +4810,26 @@ fn own_topics(stage: &mut (dyn Stage + '_), inputs: bool, requests: bool) -> (Ve
 /// a run of `/system`. No cycle can have it: the name of a cycle has no dot.
 pub(crate) fn chain_trace_name(component: &str, name: &str) -> String {
     format!("{component}:chain.{name}")
+}
+
+// What a late real-time cycle says of its cause (D-184), written without allocating: "; it
+// waited 12 ms for its processor (a thread of more priority, or real-time throttling)", or
+// nothing.
+struct LateCauseText(Option<(u64, u64)>);
+
+impl std::fmt::Display for LateCauseText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some((cause, ns)) = self.0 else { return Ok(()) };
+        let d = DurationText(Duration::from_micros(ns / 1000));
+        match cause {
+            crom_shm::LATE_PREEMPTED => {
+                write!(f, "; it waited {d} for its processor (a thread of more priority, or real-time throttling)")
+            }
+            crom_shm::LATE_OWN_WORK => write!(f, "; its own work took {d}"),
+            crom_shm::LATE_WOKEN_LATE => write!(f, "; it was woken {d} late (the kernel)"),
+            _ => Ok(()),
+        }
+    }
 }
 
 // Whether a life cycle reached `start` once: active now or before for one that starts active

@@ -276,7 +276,7 @@ fn unhex(text: &str) -> Option<[u8; TYPE_HASH_LEN]> {
 pub fn cycle_line(c: &StatusInfo) -> String {
     let s = &c.status;
     format!(
-        "cycle\t{}\t{}\t{}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+        "cycle\t{}\t{}\t{}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
         esc(&c.name),
         c.pid,
         u8::from(c.alive),
@@ -305,7 +305,9 @@ pub fn cycle_line(c: &StatusInfo) -> String {
         s.cpu,
         s.lost,
         s.busy,
-        s.withheld
+        s.withheld,
+        s.late_cause,
+        s.late_cause_ns
     )
 }
 
@@ -313,7 +315,8 @@ pub fn cycle_line(c: &StatusInfo) -> String {
 /// before the guarded states (D-98), 18 from one of before the watched allocations (Aud-4),
 /// 20 from one of before the processor (D-154), 21 from one of before the losses (D-171),
 /// 22 from one of before the busy reads (D-177), 23 from one of before the cycles withheld
-/// (D-182); more from a newer one, which only adds.
+/// (D-182), 24 from one of before the causes of late cycles (D-184); more from a newer one,
+/// which only adds.
 pub fn parse_cycle(f: [&str; 6]) -> Result<StatusInfo, String> {
     let [name, pid, alive, role, cause, numbers] = f;
     let v: Vec<u64> = numbers.split(' ').map(num).collect::<Result<_, _>>()?;
@@ -352,6 +355,8 @@ pub fn parse_cycle(f: [&str; 6]) -> Result<StatusInfo, String> {
             lost: more(6),
             busy: more(7),
             withheld: more(8),
+            late_cause: more(9),
+            late_cause_ns: more(10),
         },
         cause: unesc(cause),
         role: unesc(role),

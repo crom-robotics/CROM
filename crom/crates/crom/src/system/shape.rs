@@ -130,6 +130,8 @@ const CYCLE: Shape = Shape::Named(
         ("steps", Shape::Int),
         ("held", Shape::Int),
         ("withheld", Shape::Int),
+        ("late_cause", Shape::Opt(&Shape::Str)),
+        ("late_cause_s", Shape::Num),
         ("deadline_misses", Shape::Int),
         ("skipped", Shape::Int),
         ("last_step", Shape::Num),
