@@ -728,7 +728,10 @@ fn a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client() {
         Ok(None) => None,
         other => Some(other),
     });
-    assert!(matches!(told, Err(crom::Error::Lost { count: 1, requests: false, .. })), "{told:?}");
+    assert!(matches!(told, Err(crom::Error::Lost { count: 1, cause: crom::Loss::OnLink, .. })), "{told:?}");
+    // Said by its cause, in every language (the text crosses the C interface as it is).
+    let text = told.unwrap_err().to_string();
+    assert!(text.contains("lost on the link between machines"), "{text}");
     assert_eq!(client.take().unwrap(), Some((number, AddResponse { sum: 5 })));
     assert_eq!(client.lost(), 1);
     // Where the tools look: the place of the client's reader in its reply topic.
@@ -785,7 +788,7 @@ fn requests_the_gateway_missed_are_told_lost_to_their_client() {
                         answered += 1;
                     }
                     Ok(None) => break,
-                    Err(crom::Error::Lost { count, requests: true, .. }) => requests_lost += count,
+                    Err(crom::Error::Lost { count, cause: crom::Loss::ByServer, .. }) => requests_lost += count,
                     Err(e) => panic!("{e}"),
                 }
             }

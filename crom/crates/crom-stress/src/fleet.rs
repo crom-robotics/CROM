@@ -106,12 +106,14 @@ struct Machine {
     cromd: Option<Child>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Sample {
     t: f64,
     rss_kb: u64,
     fds: u64,
     threads: u64,
+    // Its threads by name: which ones grew, if they do.
+    names: std::collections::BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Default)]
@@ -136,7 +138,14 @@ fn proc_sample(pid: u32, t: f64) -> Option<Sample> {
         return None;
     }
     let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.count() as u64;
-    Some(Sample { t, rss_kb: field("VmRSS:"), fds, threads: field("Threads:") })
+    let mut names = std::collections::BTreeMap::new();
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
+        let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+        // A pool numbers its threads (rx-0, rx-1): counted by the name of the pool.
+        let name = comm.trim().trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-').to_string();
+        *names.entry(name).or_insert(0) += 1;
+    }
+    Some(Sample { t, rss_kb: field("VmRSS:"), fds, threads: field("Threads:"), names })
 }
 
 fn describe(status: Option<ExitStatus>) -> String {
@@ -895,7 +904,17 @@ impl Scn {
                 bad.push(format!("{name}: descriptors {why}"));
             }
             if let Some(why) = crate::watch::grows(&halves(|x| x.threads), |_| 1, none) {
-                bad.push(format!("{name}: threads {why}"));
+                // Which threads: those of the busiest sample of each half, by name.
+                let (a, b) = window.split_at(window.len() / 2);
+                let busiest =
+                    |w: &[&Sample]| w.iter().max_by_key(|x| x.threads).map(|x| x.names.clone()).unwrap_or_default();
+                let (before, after) = (busiest(a), busiest(b));
+                let grew: Vec<String> = after
+                    .iter()
+                    .filter(|(n, c)| **c > before.get(*n).copied().unwrap_or(0))
+                    .map(|(n, c)| format!("{n} {}->{c}", before.get(n).copied().unwrap_or(0)))
+                    .collect();
+                bad.push(format!("{name}: threads {why} ({})", grew.join(", ")));
             }
         }
         self.metric("max_rss_kib", int(most_rss));

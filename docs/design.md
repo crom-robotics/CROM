@@ -7483,9 +7483,22 @@ recovers (it falls behind and counts, it never blocks a writer).
   became none of 64 KiB and a drain of a big topic from outside took only the latest value,
   losing in silence what came between two reads. It now keeps as many as its readers asked
   for, while they fit in its 8 MiB.
+- **A slot of the gateway that grows carries its history, and its readers lose nothing**
+  (2026-12-28). Found by the bench (`two_machines` quick, topic 3 of 16 to 48 KiB): a drain
+  counted lost 1 to 4 messages more than it skipped, in 5 of some 20 runs. Two faults where a
+  writer moves to a larger slot: the gateway's new slot started empty (a component's writer
+  copies what its history kept; the gateway did not), so what its readers had not read of the
+  one before was gone, in silence; and a reader of the new slot counted from where it
+  registered, not from where it had read the one before, so what it had read there showed as
+  lost. Now one way to grow for both: `Writer::take_over` (numbers and skipped numbers of the
+  writer before) and `HistoryWriter::carry` (what the old history kept intact, sealed again),
+  and the input, taking the slot a known writer moved to, tells its history where it was
+  (`HistoryReader::continue_after`). Test: `tests/gateway.rs`
+  (`a_slot_of_the_gateway_that_grows_loses_nothing_to_its_readers`, read before each growth and
+  not: both failed before).
 - **A query that ends with no answer** (`Asked`, dropped when Zenoh says no more answers come)
   is counted (`queries_lost`) and its client's reply topic skips one number: the client's core
-  counts an answer lost, `take` gives `Error::Lost { requests: false }` before its next answer,
+  counts an answer lost, `take` gives `Error::Lost { cause: Loss::OnLink }` before its next answer,
   `crom ps` shows it on the client's row. Told with the next answer, as every gap is.
 - **Requests the gateway missed are told to their client** (2026-12-28). The gateway asking a
   service outside for local clients reads each client's requests from its history; what that
@@ -7493,7 +7506,7 @@ recovers (it falls behind and counts, it never blocks a writer).
   client waited for answers that would never come. It now tells the client as a local server
   does (D-171): an answer marked lost (`crom_core::endpoint::lost_requests`, the one encoding
   for both) with the first request lost and how many, so the client's `take` gives
-  `Error::Lost { requests: true }`; counted as `requests_lost`. Found writing its test: a
+  `Error::Lost { cause: Loss::ByServer }`; counted as `requests_lost`. Found writing its test: a
   gateway reader that attached before its writer wrote anything counted nothing lost before
   its first message (it took a start of 0 for "unknown"); it now knows that all its writer
   writes is its own, for the forwarders of topics as well.
@@ -7667,6 +7680,57 @@ tests (D-173).
   down), deactivation leaves ROS 2's callbacks running, `--ros-args -r __node:=renamed`
   reaches ROS 2, `spin_at` runs every callback inside its steps (`crom_in_step`), and the
   latency of the event loop against the old polling (no 10 ms quantum).
+
+### 13.22 What crosses machines is checked end to end (D-185)
+
+**Status.** Proposed (2026-12-28), for fmrico. Not implemented.
+
+**The problem.** In 3 of 6 full runs of the stress bench's `two_machines` (D-164) a reader got a
+message whole but wrong: twice the checksum of the bench's own payload on the big topic, once
+its inner length on a small latest-only one. Every hop inside CROM is checked or exact (the
+history and the slot by their header checks, D-166; the copy into the gateway's slot by its
+length). Runs instrumented with a checksum at the gateway's put, at the loan's return and at
+its receive did not reproduce it (0 of 12 full runs since), so the hop is not proven; what the
+routers' logs show, in those runs too, is Zenoh's:
+the router of one side closes the link ("Unable to push non droppable network message ...
+Closing transport!", `wait_before_close`, 13.20) and the other side, before it sees the link
+gone, decodes garbage from it as messages ("Unknown Put ext: ZExtUnknown { Id: 13, Mandatory:
+true }", 2026-12-28 15:43:59, two seconds after router b closed at 15:43:57; an RX "decoding
+error" in the run with the wrong length). A transport closed mid-batch leaves a cut frame on
+the stream, and what follows it is read as a message: the bytes are wrong and Zenoh has no
+check to tell. TCP's checksum does not see it (the stream is what was written), and netem does
+not corrupt (no `corrupt` in its profiles). The rate falls with the load (0 in 12 later runs,
+three at a time), which fits a race at the close. It is outside CROM, and CROM hands what it
+gets to its readers: a middleware for critical systems must not.
+
+**Decision (proposed).**
+1. **Every message between CROM machines carries a check, always**: the gateway that sends a
+   sample or a query or a reply puts in its attachment the CRC that D-110 already defines
+   (`Check::of(topic, number, stamp, bytes)`, the topic's id, the number it travels with, its
+   stamp), for every topic, not only those declared with `integrity`. The receiving gateway
+   verifies it before it writes the message into the slot or answers with it: one that does not
+   match is never handed to a reader, is counted (`refused_in`, with why) and is told as lost
+   (a gap before the next message of that writer, D-175; for a query, its client is told
+   `Error::Lost { cause: Loss::OnLink }`).
+2. **The attachment itself is checked**: the check covers its number and stamp (as D-110's does),
+   so a garbage attachment does not pass for a sequence.
+3. **From a ROS 2 node** nothing changes: `rmw_zenoh` attaches no check, so its messages are
+   taken as today; `crom ps` and the docs say that what comes from outside CROM is not checked.
+   A topic declared with `integrity` keeps refusing what comes unchecked (D-110).
+
+**Cost.** A CRC32 per message crossing, at the sender and at the receiver (hardware CRC32C:
+some 10 GB/s; 48 KiB in about 5 us), 4 bytes more per attachment. To measure before deciding:
+the gateway's cost per message (D-115's bench) with and without.
+
+**Rejected.** Waiting for Zenoh to fix the close: CROM's promise cannot depend on it, and a cut
+link is exactly when a critical system must not take wrong data. Checking only topics declared
+with `integrity`: the defect is the link's, not the topic's. Detecting it in each reader: one
+check where the message enters the machine is enough, and it is where the loss is told.
+
+**Tests (when implemented).** A gateway test that puts a message whose bytes changed after its
+check (as the cut frame does) and sees it refused, counted and told lost, never read; a
+query and a reply the same; the bench's `two_machines` judges, as now, that no message is ever
+read wrong, and reports what the gateway refused.
 
 ## 14. Services, actions, parameters, TF and recording
 
@@ -8446,6 +8510,14 @@ from the text above:
   `Status::Lost`, TypeScript `Status.Lost`, Ada `Lost_Error`) once, then the answers kept.
   `ask`, `call_wait` and `answer` look for the newest answer, never the one overwritten, and
   do not stumble on an older loss. An action client says it through its `take` too.
+- **The cause of a loss** (2026-12-28): `Error::Lost { cause }`, a `crom::Loss`: `Overwritten`
+  (its answers, before it took them), `ByServer` (its requests, by a server or by the gateway
+  asking a server of another machine), `OnLink` (its answers, lost on the link between
+  machines: what never reached the writer of its reply topic, `Past::lost_upstream`, which the
+  client tells from what was overwritten by the count of its reply input, `RawIn::lost_upstream`,
+  before and after it reads). It replaces the `requests` flag. Every binding shows the text of
+  the core (`crom_last_error`), so the cause reaches each language's message with no change of
+  the C interface; the status stays `CROM_ERR_LOST`.
 - **Every request answered once, in any order.** A client keeps which of its last 4096
   requests still wait for their answer (a bit each, fixed, nothing allocated as it asks). An
   answer to one of them is handed out once, whenever it comes; a second one (two servers), one
@@ -8508,8 +8580,8 @@ from the text above:
   requests lost are the `lost` numbers just before the first that came after them; the server
   answers them with one message on the reply topic of that client whose number has the top bit
   set (`LOST_MARK | first`) and whose 8 bytes of body say how many (service format 3). The
-  `take` of the client gives `Error::Lost { count, requests: true }` once for them
-  (`requests: false` for its own answers overwritten), before the answers kept, and `lost()`
+  `take` of the client gives `Error::Lost { count, cause: Loss::ByServer }` once for them
+  (`Loss::Overwritten` for its own answers overwritten, `Loss::OnLink` for answers lost on the link between machines), before the answers kept, and `lost()`
   counts every call it was told lost (C `crom_client_lost`). A second server that tells the same
   loss does not tell it twice. `ask`, `call_wait` and `answer` wait for the newest request,
   which only a newer one could overwrite: they never meet it.
@@ -15722,3 +15794,4 @@ When you add a decision, add its row.
 | D-179 | 8.32 What writing programs by hand taught | 8.3, 8.8, 8.10, 13.11, 15.16 |
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
 | D-182 | 9.13 A cycle held by a broken contract is not a cycle given to a transition | 8.8, 9.9, D-180 |
+| D-185 | 13.22 What crosses machines is checked end to end | 13.20, D-110, D-115, D-175 |

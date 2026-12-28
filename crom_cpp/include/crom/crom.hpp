@@ -1679,7 +1679,8 @@ public:
 
   /// The next answer that arrived, with the number of the request it answers. Nothing
   /// when there is none yet. Throws `Status::Lost` once for each loss, before the answers
-  /// left: answers overwritten before they were taken, or requests its server lost (D-171).
+  /// left: answers overwritten before they were taken, requests its server lost, or answers lost
+  /// on the link between machines; its message says which (D-171).
   std::optional<std::pair<std::uint64_t, Response>> take()
   {
     const std::uint8_t * data = nullptr;

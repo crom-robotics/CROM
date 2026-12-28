@@ -911,7 +911,7 @@ fn a_client_that_calls_faster_than_its_server_takes_is_told_which_requests_were_
     assert_eq!(served + lost, 40);
     let told = client.take().unwrap_err();
     let said = told.to_string();
-    assert!(matches!(told, Error::Lost { count, requests: true, .. } if count == lost), "{told:?}");
+    assert!(matches!(told, Error::Lost { count, cause: crom::Loss::ByServer, .. } if count == lost), "{told:?}");
     assert!(said.starts_with("/add: ") && said.contains("lost by the server"), "{said}");
     let mut kept = Vec::new();
     while let Some((number, answer)) = client.take().unwrap() {
