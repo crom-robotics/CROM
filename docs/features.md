@@ -734,7 +734,8 @@ components it is given, until Ctrl-C or until one of them ends, while the callin
 drives the life cycles; one activity may ask to run in that thread instead (a graphics
 toolkit). A component that runs in one way (one step, by its clock, on new data or on
 requests) says so in its constructor, after its ports, with `schedule(...)`, and `run()` runs
-it: one activity with the component's name, made by the core. Several such components run in
+it: the component's one cycle, `/name`, made by the core, which also takes it through its
+life cycle. Several such components run in
 one `crom::run`, each in its thread. A component with a schedule and other activities is an
 error, which says to make the step one more activity: one way to say how a component runs.
 In Rust, C++, Python, Ada, TypeScript and C (in TypeScript every step
@@ -871,15 +872,14 @@ crom__describe:
   program: "relay_cpp"
 /relay:
   crom:
-    cycles:
-      relay:
-        period: 500ms
-        deadline: 500ms
-        realtime: try
-        priority: 53
-        cpus: [1]
-        budget: 5ms
-        owns: ["input /chatter", "output /relay"]
+    cycle:
+      period: 500ms
+      deadline: 500ms
+      realtime: try
+      priority: 53
+      cpus: [1]
+      budget: 5ms
+      owns: ["input /chatter", "output /relay"]
     inputs:
       /chatter:
         type: example_interfaces/msg/String
@@ -896,8 +896,7 @@ crom__describe:
 ```
 
 (`program:` under `crom__describe` names the executable, `python3.12` for Python. The step
-of a component that declares its schedule is an activity with the component's name, here
-`relay`, D-174.)
+of a component that declares its schedule is the component's own cycle, `cycle:`, D-174.)
 
 Each cycle is said as its execution contract (D-167): its period, or what wakes it
 (`sources`) and the least gap between two steps (`min_gap`, from `at_most`), its deadline,
