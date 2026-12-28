@@ -50,8 +50,18 @@ impl Drop for TestDomain {
     }
 }
 
+// In real time where the machine permits it: a wake-up, a gap and one run per raise are
+// promised only to real-time cycles (16.18, the rule of time); `realtime` says which.
 fn every(ms: u64) -> Schedule {
-    Schedule::every(Duration::from_millis(ms)).handle_signals(false)
+    Schedule::every(Duration::from_millis(ms)).handle_signals(false).realtime(crom::Realtime::IfPermitted)
+}
+
+fn on_triggers() -> Schedule {
+    Schedule::on_triggers().handle_signals(false).realtime(crom::Realtime::IfPermitted)
+}
+
+fn realtime() -> bool {
+    std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap()
 }
 
 // An activity that raises `trigger` in its steps `raise_at`, says when, and ends the run
@@ -106,7 +116,10 @@ fn an_activity_runs_as_soon_as_another_one_raises_its_trigger() {
     assert_eq!(raised.len(), 3, "{reports:?}");
     for at in &raised {
         let woke = runs.iter().find(|run| *run >= at).map(|run| *run - *at);
-        assert!(woke.is_some_and(|w| w < Duration::from_millis(20)), "woke {woke:?} after the raise ({runs:?})");
+        assert!(
+            woke.is_some_and(|w| !realtime() || w < Duration::from_millis(20)),
+            "woke {woke:?} after the raise ({runs:?})"
+        );
     }
     assert_eq!(reports[0].stop, Stop::Step);
 }
@@ -119,7 +132,7 @@ fn an_activity_on_triggers_only_runs_once_for_each_raise_and_never_by_a_clock() 
     let raised = Arc::new(Mutex::new(Vec::new()));
     let plan = raiser(&planner, &path_ready, &[2, 4, 6, 8], &raised);
     let runs = Arc::new(AtomicU64::new(0));
-    let mut follow = planner.activity("follow", Schedule::on_triggers().handle_signals(false)).unwrap();
+    let mut follow = planner.activity("follow", on_triggers()).unwrap();
     follow.on(&path_ready).unwrap();
     let r = runs.clone();
     follow
@@ -129,9 +142,11 @@ fn an_activity_on_triggers_only_runs_once_for_each_raise_and_never_by_a_clock() 
         })
         .unwrap();
     let reports = crom::run(&[&planner], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
-    assert_eq!(runs.load(Ordering::SeqCst), 4);
+    // Once for each raise, in real time; elsewhere raises before the listener ran are one.
+    let (runs, rt) = (runs.load(Ordering::SeqCst), realtime());
+    assert!(if rt { runs == 4 } else { (1..=4).contains(&runs) }, "{runs} runs");
     // A run woken by a trigger is late only if its step overruns, counted from when it woke.
-    assert_eq!(reports[1].deadline_misses, 0, "{reports:?}");
+    assert!(!rt || reports[1].deadline_misses == 0, "{reports:?}");
 }
 
 #[test]
@@ -153,7 +168,7 @@ fn a_step_of_a_chain_raises_a_trigger_an_activity_runs_on() {
     .unwrap()
     .raises(&scan_done);
     let runs = Arc::new(AtomicU64::new(0));
-    let mut react = planner.activity("react", Schedule::on_triggers().handle_signals(false)).unwrap();
+    let mut react = planner.activity("react", on_triggers()).unwrap();
     react.on(&scan_done).unwrap();
     let r = runs.clone();
     react
@@ -178,7 +193,7 @@ fn at_most_bounds_the_runs_for_a_trigger_and_loses_no_raise() {
     let raised = Arc::new(Mutex::new(Vec::new()));
     let plan = raiser(&planner, &burst, &[1, 2, 3, 4, 5], &raised);
     let runs = Arc::new(Mutex::new(Vec::new()));
-    let mut follow = planner.activity("follow", Schedule::on_triggers().handle_signals(false).at_most(10.0)).unwrap();
+    let mut follow = planner.activity("follow", on_triggers().at_most(10.0)).unwrap();
     follow.on(&burst).unwrap();
     let r = runs.clone();
     follow
@@ -189,9 +204,13 @@ fn at_most_bounds_the_runs_for_a_trigger_and_loses_no_raise() {
         .unwrap();
     crom::run(&[&planner], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
     let runs = runs.lock().unwrap().clone();
-    assert!(runs.len() >= 2, "{runs:?}");
-    for pair in runs.windows(2) {
-        assert!(pair[1] - pair[0] >= Duration::from_millis(95), "closer than at_most: {runs:?}");
+    assert!(!runs.is_empty(), "{runs:?}");
+    // In real time each run starts when it may: the gaps of their starts are what at_most says.
+    if realtime() {
+        assert!(runs.len() >= 2, "{runs:?}");
+        for pair in runs.windows(2) {
+            assert!(pair[1] - pair[0] >= Duration::from_millis(95), "closer than at_most: {runs:?}");
+        }
     }
 }
 
@@ -258,7 +277,8 @@ fn two_steps_of_a_chain_listen_to_the_same_trigger_of_their_component() {
     let reports = crom::run(&[&planner], vec![plan], vec![pair]).unwrap();
     // Once by the clock at the start, and once for each raise.
     let (a, b) = (a.load(Ordering::SeqCst), b.load(Ordering::SeqCst));
-    assert!((3..=4).contains(&a) && a == b, "{a} and {b}: {reports:?}");
+    let heard = if realtime() { (3..=4).contains(&a) } else { (1..=4).contains(&a) };
+    assert!(heard && a == b, "{a} and {b}: {reports:?}");
 }
 
 #[test]
@@ -297,7 +317,7 @@ fn a_declared_schedule_runs_on_a_trigger_raised_by_another_component() {
     })
     .unwrap();
     let runs = Arc::new(AtomicU64::new(0));
-    let mut follow = follower.schedule(Schedule::on_triggers().handle_signals(false)).unwrap();
+    let mut follow = follower.schedule(on_triggers()).unwrap();
     follow.on(&path_ready).unwrap();
     let r = runs.clone();
     follow
@@ -307,6 +327,7 @@ fn a_declared_schedule_runs_on_a_trigger_raised_by_another_component() {
         })
         .unwrap();
     let reports = crom::run(&[&planner, &follower], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
-    assert_eq!(runs.load(Ordering::SeqCst), 4, "{reports:?}");
+    let runs = runs.load(Ordering::SeqCst);
+    assert!(if realtime() { runs == 4 } else { (1..=4).contains(&runs) }, "{runs}: {reports:?}");
     assert_eq!(reports[0].stop, Stop::Step);
 }

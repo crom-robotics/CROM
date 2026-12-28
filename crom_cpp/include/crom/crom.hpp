@@ -3231,7 +3231,8 @@ struct RunReport
   Stop stop{Stop::Step};
   /// Cycles in which the step ran.
   std::uint64_t steps{0};
-  /// Cycles in which it did not, because an input broke its freshness contract.
+  /// Cycles in which it did not because a contract broke: an input's freshness, a mandatory
+  /// input missing (D-182). A fault, never a cycle given to the life cycle.
   std::uint64_t held{0};
   /// Cycles that finished after their deadline.
   std::uint64_t deadline_misses{0};
@@ -3247,6 +3248,9 @@ struct RunReport
   std::uint64_t budget_overruns{0};
   /// Allocations inside real-time steps, where the program watches them (Schedule::on_alloc()).
   std::uint64_t allocations{0};
+  /// Cycles in which it did not because they were given to the life cycle: a transition, a
+  /// change of parameters or work in quiet under way (D-182). Normal operation, not `held`.
+  std::uint64_t withheld{0};
 };
 
 /// The name of why a run ended: "step", "shutdown"...
@@ -3273,9 +3277,9 @@ inline std::ostream & operator<<(std::ostream & out, const RunReport & r)
   if (!r.name.empty()) {
     out << r.name << ": ";
   }
-  out << r.steps << " steps (" << to_string(r.stop) << "), " << r.held << " held, " << r.deadline_misses <<
-    " late, " << r.skipped << " skipped, longest step " << us(r.max_step) << " us, latest start " <<
-    us(r.max_late) << " us";
+  out << r.steps << " steps (" << to_string(r.stop) << "), " << r.held << " held, " << r.withheld <<
+    " withheld, " << r.deadline_misses << " late, " << r.skipped << " skipped, longest step " <<
+    us(r.max_step) << " us, latest start " << us(r.max_late) << " us";
   if (r.realtime) {
     out << ", real time " << *r.realtime;
   }
@@ -3835,7 +3839,7 @@ struct CycleView
   std::uint64_t cycle = 0;
   /// Number of cycles in which the step actually ran.
   std::uint64_t steps = 0;
-  /// Number of cycles held by an input freshness violation.
+  /// Number of cycles held by a contract that broke (an input's freshness, a mandatory input).
   std::uint64_t held = 0;
   /// Number of cycles that ended after their deadline.
   std::uint64_t deadline_misses = 0;
@@ -3853,6 +3857,9 @@ struct CycleView
   std::chrono::nanoseconds lock_max_wait{0};
   /// Longest time a step held a guarded state.
   std::chrono::nanoseconds lock_max_hold{0};
+  /// Number of cycles given to the life cycle: a transition, a change of parameters, work in
+  /// quiet (D-182).
+  std::uint64_t withheld = 0;
 };
 
 /// A component as its pages say it (D-123).
@@ -5049,7 +5056,7 @@ public:
       out.cycles.push_back(
         CycleView{c.name, c.role, ns(c.period_ns), ns(c.deadline_ns), c.cycle, c.steps, c.held, c.deadline_misses,
           c.skipped, ns(c.last_step_ns), ns(c.max_step_ns), ns(c.max_late_ns), c.rt_priority, c.lock_waits,
-          ns(c.lock_max_wait_ns), ns(c.lock_max_hold_ns)});
+          ns(c.lock_max_wait_ns), ns(c.lock_max_hold_ns), c.withheld});
     }
     return out;
   }
@@ -5454,6 +5461,7 @@ private:
     }
     report.budget_overruns = c.budget_overruns;
     report.allocations = c.allocations;
+    report.withheld = c.withheld;
     return report;
   }
 

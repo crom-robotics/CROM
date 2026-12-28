@@ -29,7 +29,9 @@ use crate::service::Ticket;
 use crate::time::Time;
 use crom_idl::Source;
 use crom_shm::rt::{self, RealTime};
-use crom_shm::{shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
+use crom_shm::{
+    shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED, CYCLE_WITHHELD,
+};
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1175,7 +1177,8 @@ pub struct RunReport {
     pub stop: Stop,
     /// Cycles in which the step ran.
     pub steps: u64,
-    /// Cycles in which it did not, because an input broke its freshness contract.
+    /// Cycles in which it did not because a contract broke: an input's freshness, a mandatory
+    /// input missing (D-182). A fault, never a cycle given to the life cycle.
     pub held: u64,
     /// Cycles that finished after their deadline.
     pub deadline_misses: u64,
@@ -1194,6 +1197,9 @@ pub struct RunReport {
     /// Allocations made inside real-time steps, when the process watches them
     /// ([`Schedule::on_alloc`]).
     pub allocations: u64,
+    /// Cycles in which it did not because they were given to the life cycle: a transition, a
+    /// change of parameters or work in quiet under way (D-182). Normal operation, not `held`.
+    pub withheld: u64,
 }
 
 impl RunReport {
@@ -1240,7 +1246,9 @@ pub struct Tick {
 pub enum Begin {
     /// The step has to run now, and then [`Cycle::end`] has to be called.
     Step(Tick),
-    /// An input broke its freshness contract: the cycle was held, and is over.
+    /// The step did not run and the cycle is over: a contract broke (counted in
+    /// [`RunReport::held`]) or the cycle was given to the life cycle (counted in
+    /// [`RunReport::withheld`], D-182).
     Held(Tick),
     /// The run is over.
     Stop(Stop),
@@ -1335,6 +1343,9 @@ pub struct Cycle {
     // The life cycle of the component, which every cycle of it sees: the main one says
     // where it is, the others follow.
     life: Option<Arc<crate::group::Life>>,
+    // Of the whole of a chain of a run (D-183): the life cycles of its components and the state
+    // each starts in; its cycles begin when the first of them reached it, emptied then.
+    begins_with: Vec<(Arc<crate::group::Life>, State)>,
     follows: bool,
     // A step of the group counted in, from the moment it is let start to its end.
     entered: bool,
@@ -1579,6 +1590,7 @@ impl Cycle {
                 realtime: None,
                 budget_overruns: 0,
                 allocations: 0,
+                withheld: 0,
             },
             number: 0,
             scheduled: Instant::now(),
@@ -1608,6 +1620,7 @@ impl Cycle {
             logical: None,
             led: Vec::new(),
             life: None,
+            begins_with: Vec::new(),
             follows: false,
             entered: false,
             outer_step: 0,
@@ -1815,6 +1828,19 @@ impl Cycle {
         Ok(cycle)
     }
 
+    // The whole of a chain of a run begins its cycles when the first of its components reaches
+    // its starting state (D-183): before, it waits as an inactive cycle waits. Only for life
+    // cycles another thread drives: a stage that makes the transitions of its component takes
+    // it there in these very cycles, which then begin at once.
+    pub(crate) fn begin_with_components(&mut self, stages: &[&Cycle]) {
+        if stages.iter().any(|stage| stage.life.is_some() && !stage.follows) {
+            self.begins_with.clear();
+            return;
+        }
+        self.begins_with =
+            stages.iter().filter_map(|stage| stage.life.clone().map(|life| (life, stage.schedule.start))).collect();
+    }
+
     /// Makes this cycle keep time for `stage`, a cycle that starts with
     /// [`Cycle::begin_within`] this one: a sequence of components. This cycle then goes
     /// by the clock of the domain of the stage, and answers for it to a source of time
@@ -1928,6 +1954,7 @@ impl Cycle {
             watched: u64::from(crom_shm::watch::watched()),
             lost: self.lost,
             busy: self.busy,
+            withheld: self.report.withheld,
             // The processor the cycles are tied to, plus one (D-134).
             cpu: self
                 .rt
@@ -2204,7 +2231,12 @@ impl Cycle {
             if self.state == State::Finalized {
                 return Ok(if self.driven { Begin::Stop(Stop::Finalized) } else { self.finish(Stop::Finalized) });
             }
-            if self.state != State::Active {
+            // The whole of a chain of a run begins when one of its components is at work (D-183).
+            if !self.begins_with.is_empty() && self.begins_with.iter().any(|(life, start)| reached(life, *start)) {
+                self.begins_with.clear();
+                self.scheduled = self.fresh_start();
+            }
+            if self.state != State::Active || !self.begins_with.is_empty() {
                 if self.driven {
                     // A stage that is not active sits this cycle out, and owes nothing
                     // when it comes back: no cycle of its own, no trigger that waited.
@@ -2266,7 +2298,7 @@ impl Cycle {
                         self.scheduled = Instant::now();
                         match self.enter_step() {
                             Entry::Entered => break,
-                            Entry::Barrier => return Ok(self.held_out()),
+                            Entry::Barrier => return Ok(self.withheld()),
                             Entry::Inactive => continue,
                         }
                     }
@@ -2278,7 +2310,7 @@ impl Cycle {
                     self.scheduled = Instant::now();
                     match self.enter_step() {
                         Entry::Entered => break,
-                        Entry::Barrier => return Ok(self.held_out()),
+                        Entry::Barrier => return Ok(self.withheld()),
                         Entry::Inactive => continue,
                     }
                 }
@@ -2333,7 +2365,7 @@ impl Cycle {
             if left.is_zero() || relay == Some(true) {
                 match self.enter_step() {
                     Entry::Entered => break,
-                    Entry::Barrier => return Ok(self.held_out()),
+                    Entry::Barrier => return Ok(self.withheld()),
                     Entry::Inactive => continue,
                 }
             }
@@ -2358,7 +2390,7 @@ impl Cycle {
                             Entry::Entered => break,
                             Entry::Barrier => {
                                 self.by_data = false;
-                                return Ok(self.held_out());
+                                return Ok(self.withheld());
                             }
                             Entry::Inactive => {
                                 self.by_data = false;
@@ -2882,9 +2914,9 @@ impl Cycle {
         entry
     }
 
-    // A cycle held because a transition or a change of parameters is under way: counted
-    // as held, the schedule goes on, and nothing waits (a real-time cycle never does).
-    fn held_out(&mut self) -> Begin {
+    // A cycle given to the life cycle (a transition, a change of parameters, work in quiet):
+    // counted as withheld, never as held (D-182); the schedule goes on, nothing waits.
+    fn withheld(&mut self) -> Begin {
         self.idled = false;
         self.number += 1;
         let started = Instant::now();
@@ -2900,12 +2932,12 @@ impl Cycle {
             deadline_misses: self.report.deadline_misses,
             skipped: self.report.skipped,
         };
-        self.report.held += 1;
+        self.report.withheld += 1;
         if let Some(trace) = &self.trace {
             let now = self.mono_ns(started);
-            trace.record(crom_shm::SPAN_HELD, now, now, self.mono_ns(self.scheduled));
+            trace.record(crom_shm::SPAN_WITHHELD, now, now, self.mono_ns(self.scheduled));
         }
-        self.advance(CYCLE_HELD);
+        self.advance(CYCLE_WITHHELD);
         Begin::Held(tick)
     }
 
@@ -4374,6 +4406,12 @@ impl<'a> Sequence<'a> {
         if let Some(label) = alone {
             whole.label = label.to_string();
         }
+        // Of a run: its cycles begin when its components are at work (D-183), as the driver of
+        // the run takes them there in another thread.
+        if together.is_some() {
+            let cycles: Vec<&Cycle> = stages.iter().map(|(_, stage)| stage.cycle()).collect();
+            whole.begin_with_components(&cycles);
+        }
         // The time of the sequence is the time of its components.
         for (_, stage) in &mut stages {
             whole.lead(stage.cycle());
@@ -4730,6 +4768,17 @@ fn own_topics(stage: &mut (dyn Stage + '_), inputs: bool, requests: bool) -> (Ve
 /// a run of `/system`. No cycle can have it: the name of a cycle has no dot.
 pub(crate) fn chain_trace_name(component: &str, name: &str) -> String {
     format!("{component}:chain.{name}")
+}
+
+// Whether a life cycle reached `start` once: active now or before for one that starts active
+// (one never taken through its transitions is active from the start, activated never);
+// inactive or beyond for one that starts inactive; any other state is reached at once.
+fn reached(life: &crate::group::Life, start: State) -> bool {
+    match start {
+        State::Active => life.activations() > 0 || life.state() == State::Active,
+        State::Inactive => life.activations() > 0 || matches!(life.state(), State::Inactive | State::Active),
+        _ => true,
+    }
 }
 
 // An instant on the monotonic clock of the store (nanoseconds), as the traces say it. One

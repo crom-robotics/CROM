@@ -43,7 +43,8 @@ class _CycleView(ctypes.Structure):
                 ('held', ctypes.c_uint64), ('deadline_misses', ctypes.c_uint64), ('skipped', ctypes.c_uint64),
                 ('last_step_ns', ctypes.c_int64), ('max_step_ns', ctypes.c_int64), ('max_late_ns', ctypes.c_int64),
                 ('rt_priority', ctypes.c_int32), ('lock_waits', ctypes.c_uint64),
-                ('lock_max_wait_ns', ctypes.c_int64), ('lock_max_hold_ns', ctypes.c_int64)]
+                ('lock_max_wait_ns', ctypes.c_int64), ('lock_max_hold_ns', ctypes.c_int64),
+                ('withheld', ctypes.c_uint64)]
 
 
 class _ComponentView(ctypes.Structure):
@@ -80,7 +81,7 @@ class CycleView:
     """Number of cycles in which the step actually ran."""
 
     held: int
-    """Number of cycles held by an input freshness violation."""
+    """Number of cycles held by a contract that broke (an input's freshness, a mandatory input)."""
 
     deadline_misses: int
     """Number of cycles that ended after their deadline."""
@@ -108,6 +109,10 @@ class CycleView:
 
     lock_max_hold: float
     """Longest observed hold of guarded state, in seconds."""
+
+    withheld: int = 0
+    """Number of cycles given to the life cycle: a transition, a change of parameters, work in
+    quiet (D-182)."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -193,7 +198,7 @@ def observe(component, node):
         cycles = [CycleView(_text(c.name), _text(c.role), c.period_ns / 1e9, c.deadline_ns / 1e9, c.cycle, c.steps,
                             c.held, c.deadline_misses, c.skipped, c.last_step_ns / 1e9, c.max_step_ns / 1e9,
                             c.max_late_ns / 1e9, c.rt_priority, c.lock_waits, c.lock_max_wait_ns / 1e9,
-                            c.lock_max_hold_ns / 1e9)
+                            c.lock_max_hold_ns / 1e9, c.withheld)
                   for c in (_lib.at(v.cycles, i) for i in range(v.cycle_count))]
         return ComponentView(_text(v.node), _STATES.get(v.state), _text(v.cause),
                              None if v.stuck_ns < 0 else v.stuck_ns / 1e9, v.pid, cycles)

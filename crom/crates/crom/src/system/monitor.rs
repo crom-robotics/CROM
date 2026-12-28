@@ -21,7 +21,7 @@
 //! the daemon keeps there, with less detail: names and types, not figures.
 
 use crate::names::node_fqn;
-use crate::picture::{CycleStatus, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_SERVING, CYCLE_STOPPED};
+use crate::picture::{CycleStatus, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_SERVING, CYCLE_STOPPED, CYCLE_WITHHELD};
 use crate::system::json::Value;
 use crate::Domain;
 use crom_core::endpoint::{Direction, EndpointRecord};
@@ -374,8 +374,9 @@ impl CycleRow {
         crate::State::from_code(self.status.lifecycle)
     }
 
-    /// `running`, `held` (waiting for fresh data), `stopped`, `serving` (events from outside
-    /// CROM, D-178) or `stalled`; or, for a
+    /// `running`, `held` (a contract broke: waiting for fresh data), `withheld` (given to the
+    /// life cycle, D-182), `stopped`, `serving` (events from outside CROM, D-178) or
+    /// `stalled`; or, for a
     /// component that is not active, the state of its life cycle.
     pub fn state(&self) -> &'static str {
         match self.lifecycle() {
@@ -385,6 +386,7 @@ impl CycleRow {
         match self.status.state {
             _ if self.stalled => "stalled",
             CYCLE_HELD => "held",
+            CYCLE_WITHHELD => "withheld",
             CYCLE_STOPPED => "stopped",
             CYCLE_SERVING => "serving",
             _ => "running",
@@ -405,10 +407,11 @@ impl CycleRow {
             return format!("serving: events, no schedule [{}]", self.role);
         }
         format!(
-            "{}{cause}{rt}: {rate}, {} steps, {} held, {} late, {} skipped, step {} (max {})",
+            "{}{cause}{rt}: {rate}, {} steps, {} held, {} withheld, {} late, {} skipped, step {} (max {})",
             self.state(),
             s.steps,
             s.held,
+            s.withheld,
             s.deadline_misses,
             s.skipped,
             human_short(s.last_step_ns),
@@ -623,6 +626,7 @@ fn cycle_json(c: &CycleRow) -> Value {
         ("cycle", int(s.cycle)),
         ("steps", int(s.steps)),
         ("held", int(s.held)),
+        ("withheld", int(s.withheld)),
         ("deadline_misses", int(s.deadline_misses)),
         ("skipped", int(s.skipped)),
         ("last_step", seconds(s.last_step_ns)),

@@ -64,6 +64,8 @@ const CCycleView = koffi.struct('crom_cycle_view_t', {
   lock_waits: 'uint64_t',
   lock_max_wait_ns: 'int64_t',
   lock_max_hold_ns: 'int64_t',
+  // Cycles given to the life cycle (1.14, D-182).
+  withheld: 'uint64_t',
 });
 const CComponentView = koffi.struct('crom_component_view_t', {
   size: 'size_t',
@@ -131,8 +133,11 @@ export interface CycleView {
   cycle: bigint;
   /** Number of cycles in which the step ran. */
   steps: bigint;
-  /** Number of cycles held because an input was stale. */
+  /** Number of cycles held by a contract that broke (an input's freshness, a mandatory input). */
   held: bigint;
+  /** Number of cycles given to the life cycle: a transition, a change of parameters, work in
+   * quiet (D-182). */
+  withheld: bigint;
   /** Number of cycles that ended after their deadline. */
   deadlineMisses: bigint;
   /** Number of cycles that never started. */
@@ -223,6 +228,7 @@ export function observe(component: unknown, node: string): ComponentView {
         cycle: big(c['cycle']),
         steps: big(c['steps']),
         held: big(c['held']),
+        withheld: big(c['withheld']),
         deadlineMisses: big(c['deadline_misses']),
         skipped: big(c['skipped']),
         lastStep: seconds(c['last_step_ns']),
