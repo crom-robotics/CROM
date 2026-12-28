@@ -1968,6 +1968,12 @@ impl RawOut {
         }
     }
 
+    // Leaves `n` numbers unused before the next message: its readers count them lost, as what
+    // never reached them (a notice of `n + 1` lost requests takes as many numbers, D-171).
+    pub(crate) fn skip(&mut self, n: u64) {
+        self.writer.skip(n);
+    }
+
     pub(crate) fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
         self.may_write()?;
         self.outside();

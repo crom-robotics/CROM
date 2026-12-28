@@ -8577,8 +8577,24 @@ from the text above:
   - **Room for it.** The reply topic of a client keeps one message more than its requests can
     have waiting (`Shape::answering`), so that the answers to all of them and the notice before
     them fit. A client that does not look while its server answers more than that loses answers
-    and notices alike, each told as one call lost: told, but a notice lost counts its requests
-    as one (`greedy_client` takes as it calls, and every call is answered or told lost).
+    and notices alike.
+  - **A notice takes as many numbers as the requests it tells.** Each number of a reply topic
+    is one call: an answer takes one, and a notice of `k` lost requests takes `k`, the `k - 1`
+    before it left unused (`skip`, the mechanism of the gateway for a query that got no
+    answer, D-175). The client counts a gap of its reply topic as calls lost, and a notice it
+    receives says that `k - 1` numbers of a gap are its own, not calls lost: the gap before
+    it, or the one said with a later message when the notice was handed out as the latest
+    value before its history had it (the client keeps what it owes until a gap pays it). So
+    what it is told adds up to what it asked, exactly, also when notices are overwritten,
+    which are then told as `k` calls lost (as answers: what they said is gone with them).
+    Before, an overwritten notice counted as one call however many it told: 399 of 400 calls
+    of the greedy client answered or told lost, now and then; 64 of 80, every time, in
+    `lost_and_answered_add_up_also_when_notices_of_lost_requests_are_overwritten` (ten rounds of
+    eight calls to a client of four requests that looks only at the end). The gateway tells
+    the same way (`lose` before its notice).
+    - *Rejected.* The count of every notice so far in each answer: a header of 24 bytes in
+      every answer, for what numbers that are already in every history say. The count in the
+      next notice only: a notice lost after the last one is never corrected.
   - **Counted once.** A writer sets its slot before its history: a drain may hand out a
     message as the latest value while the history has not got to it yet (its end is taken when
     the drain begins; the ones before it are in the history already). The reader keeps which one

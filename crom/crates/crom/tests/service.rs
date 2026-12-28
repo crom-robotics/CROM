@@ -1400,3 +1400,40 @@ fn take_all(client: &mut crom::Client<Add>, answered: &mut u64, last: &mut u64) 
         }
     }
 }
+// D-171: a notice of lost requests that the client's reply topic overwrites still counts every
+// request it told. A client of four requests asks eight ten times, its server takes them
+// after each eight (some lost: a notice and the answers, as many as the reply topic keeps),
+// and the client looks only at the end: what it is told adds up to 80, though the notices of
+// the first rounds are gone. Before, each overwritten notice counted as one call.
+#[test]
+fn lost_and_answered_add_up_also_when_notices_of_lost_requests_are_overwritten() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve::<Add>("/add").unwrap();
+    let mut client = client_side.client_with::<Add>("/add", Options { history: 4, ..Options::default() }).unwrap();
+    assert_eq!(server.serve(add).unwrap(), 0);
+    assert!(client.server_ready());
+    for round in 0..10i64 {
+        for n in 1..=8 {
+            client.call(&AddRequest { a: round * 8 + n, b: 0 }).unwrap();
+        }
+        let served = server.serve(add).unwrap() as u64;
+        assert!(served < 8 && server.lost() == (8 - served) * (round as u64 + 1), "round {round}: {served}");
+    }
+    let (mut answered, mut told) = (0u64, Vec::new());
+    loop {
+        match client.take() {
+            Ok(Some((number, answer))) => {
+                assert_eq!(answer.sum, number as i64);
+                answered += 1;
+            }
+            Ok(None) => break,
+            Err(Error::Lost { count, requests, .. }) => told.push((count, requests)),
+            Err(e) => panic!("{e}"),
+        }
+    }
+    // The notices of the first rounds are gone: fewer requests told by notices than lost.
+    let requests: u64 = told.iter().filter(|t| t.1).map(|t| t.0).sum();
+    assert!(requests < server.lost(), "{told:?}");
+    assert_eq!(answered + client.lost(), 80, "{answered} answered, {told:?} told lost");
+}

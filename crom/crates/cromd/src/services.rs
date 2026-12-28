@@ -535,6 +535,9 @@ impl CalledShared {
         let (header, body) = crom_core::endpoint::lost_requests(first, count);
         // A client gone has nobody to tell.
         if let Some(channel) = locked(&self.replies).as_mut().and_then(|r| r.get_mut(client)) {
+            // As many numbers as requests told, so that a client counts them all also if the
+            // notice is overwritten (D-171).
+            channel.slot.lose(count.saturating_sub(1));
             if channel.send(header, &body).is_err() {
                 self.counters.errors.fetch_add(1, Ordering::SeqCst);
             }
