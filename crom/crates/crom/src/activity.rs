@@ -866,7 +866,7 @@ impl<'a> Chain<'a> {
         F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + Send + 'a,
     {
         self.adopt(&mut ports)?;
-        let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        let name = component.fqn().to_string();
         self.owner.has_step_of(&name);
         let make = stage_maker(component, name.clone(), ports, managed, on_event);
         let make: MakeSendStage<'a> =
@@ -907,7 +907,7 @@ fn driver_every<S: Source>(
 ) -> Result<Cycle, Error> {
     if component.cycles().lock().unwrap_or_else(PoisonError::into_inner).contains("") {
         return Err(Error::Cycle {
-            name: crom_core::names::node_fqn(component.namespace(), component.name())?,
+            name: component.fqn().to_string(),
             reason: "it declares its schedule, which drives its life cycle: run it with the component (crom::run)"
                 .into(),
         });
@@ -1129,7 +1129,7 @@ pub fn plan_run<'a, 'l, S: Source>(
     }
     let mut names = Vec::with_capacity(components.len());
     for component in components {
-        let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        let name = component.fqn().to_string();
         if names.contains(&name) {
             return Err(Error::Argument(format!("component {name} is given twice to one run")));
         }
@@ -1147,7 +1147,7 @@ pub fn plan_run<'a, 'l, S: Source>(
     // The main cycle of a component given to the run is its driver: a step of a chain cannot
     // be it too.
     for component in components.iter().filter(|c| !c.follows()) {
-        let fqn = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        let fqn = component.fqn().to_string();
         let unnamed =
             chains.iter().find(|c| c.stages.iter().any(|(name, setup, _)| *name == fqn && setup.cycle.is_none()));
         if let Some(chain) = unnamed {

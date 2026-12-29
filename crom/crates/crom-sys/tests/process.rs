@@ -188,6 +188,17 @@ fn activities_run_and_the_clock_without_a_component_are_of_the_process() {
     assert_eq!(report.steps, 5);
     assert_eq!(*book.transitions.lock().unwrap(), [CROM_TRANSITION_CONFIGURE, CROM_TRANSITION_ACTIVATE]);
 
+    // The level of the process, set with a null component: what is less serious is left out.
+    assert_eq!(unsafe { crom_log_set_level(null_mut(), CROM_LOG_WARN) }, CROM_OK, "{}", last_error());
+    assert!(!crom::process::log(crom::Level::Info, "left out"));
+    assert!(crom::process::log(crom::Level::Warn, "said"));
+    // A level that is none is refused, and the one it had stays.
+    assert_eq!(unsafe { crom_log_set_level(null_mut(), 0) }, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("not a level"), "{}", last_error());
+    assert!(!crom::process::log(crom::Level::Info, "still left out"));
+    assert_eq!(unsafe { crom_log_set_level(null_mut(), CROM_LOG_INFO) }, CROM_OK);
+    assert!(crom::process::log(crom::Level::Info, "said again"));
+
     // A second activity is of the same component: one per process.
     let (other, mut again) = (c("other"), null_mut());
     assert_eq!(unsafe { crom_activity_create(null_mut(), other.as_ptr(), &schedule, &stage, &mut again) }, CROM_OK);

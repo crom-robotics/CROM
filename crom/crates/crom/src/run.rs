@@ -536,8 +536,9 @@ const DAEMON_LOOK_EVERY: Duration = Duration::from_secs(2);
 // What a cycle knows of the daemon of its domain (Aud-9).
 #[derive(Debug, Default)]
 struct DaemonWatch {
-    // Where its beat is (computed once: looking again reserves nothing).
-    beat: Option<std::path::PathBuf>,
+    // The directory of the domain and where its beat is (computed once: looking again
+    // reserves nothing).
+    beat: Option<(std::path::PathBuf, std::path::PathBuf)>,
     view: Option<Arc<crom_shm::lifeline::WatchView>>,
     // Of a real-time cycle: the discoverer looks for the beat for it (D-187), and the domain
     // it joined to do so.
@@ -1909,7 +1910,7 @@ impl Cycle {
         if cycle.daemon.view.is_none() {
             cycle.daemon.tried = Some(Instant::now());
         }
-        cycle.daemon.beat = Some(beat);
+        cycle.daemon.beat = Some((component.domain().shm_dir().to_path_buf(), beat));
         // What the schedule of the system makes of it, said where crom ps shows the role.
         if let Some(planned) = &cycle.planned {
             cycle.set_role(&planned.describe());
@@ -2128,8 +2129,9 @@ impl Cycle {
     // A real-time cycle whose daemon was not there yet leaves looking for it to the discoverer
     // of its process (D-187). If the discoverer cannot be joined it looks itself, as before.
     fn look_for_beat_elsewhere(&mut self) {
-        let (Some(beat), None, None) = (&self.daemon.beat, &self.daemon.view, &self.daemon.looker) else { return };
-        let Some(base) = beat.parent() else { return };
+        let (Some((base, beat)), None, None) = (&self.daemon.beat, &self.daemon.view, &self.daemon.looker) else {
+            return;
+        };
         let looker = Arc::new(BeatLooker {
             path: beat.clone(),
             view: crom_shm::exchange::Published::new(None, None),
@@ -2145,7 +2147,7 @@ impl Cycle {
     // read without a system call. Said when it goes (after the schedule's time) and when it
     // comes back; a reaction other than a warning acts as on a stale input.
     fn watch_daemon(&mut self) {
-        let Some(beat) = &self.daemon.beat else { return };
+        let Some((_, beat)) = &self.daemon.beat else { return };
         if self.daemon.view.is_none() {
             if let Some((looker, _)) = &self.daemon.looker {
                 // Of a real-time cycle: what the discoverer found, if it found it (a load).
@@ -3087,8 +3089,9 @@ impl Cycle {
             // What was left to reach the starting state makes no sense any more.
             self.startup = [None, None];
         }
-        // At its starting state, or given up on it: the steps go by the state from now on.
-        if let Some(life) = self.life.as_ref().filter(|_| self.drives && self.startup.iter().all(Option::is_none)) {
+        // At its starting state, or given up on it: the steps go by the state from now on (only
+        // the cycle that drives the life cycle makes transitions).
+        if let Some(life) = self.life.as_ref().filter(|_| self.startup.iter().all(Option::is_none)) {
             life.set_starting(false);
         }
         // The state first: whoever asked reads it as soon as it has the answer.
@@ -3435,8 +3438,7 @@ impl Cycle {
     // The only cycle of `component` that runs a step: every topic of it is its own (8.25 rule 1),
     // in its contract, so its description and its seal say so in every language.
     pub(crate) fn own_all_of<S: Source>(&mut self, component: &Component<S>) {
-        let Ok(fqn) = crom_core::names::node_fqn(component.namespace(), component.name()) else { return };
-        for own in crate::describe::topics_of(component.domain(), &fqn) {
+        for own in crate::describe::topics_of(component.domain(), component.fqn()) {
             self.contract.own(own);
         }
         self.tell_contract();

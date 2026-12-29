@@ -1011,6 +1011,16 @@ fn texts_of_messages_follow_one_rule_in_the_core() {
         assert_eq!(crom_log_n(component, 0, b"x".as_ptr().cast(), 1), CROM_ERR_ARGUMENT);
         // A null component is the process's (tests/process.rs); a wrong level is still refused.
         assert_eq!(crom_log_n(null_mut(), 0, b"x".as_ptr().cast(), 1), CROM_ERR_ARGUMENT);
+        // Its level leaves out what is less serious; a wrong level is refused, the one it had stays.
+        assert_eq!(crom_log_set_level(component, CROM_LOG_WARN), CROM_OK);
+        assert_eq!(crom_log_set_level(component, 101), CROM_ERR_ARGUMENT);
+        let quiet = b"left out\0";
+        assert_eq!(crom_log(component, CROM_LOG_INFO, quiet.as_ptr().cast()), CROM_OK);
+        let got = said(rosout);
+        assert!(!has(&got, b"left out"), "{got:?}");
+        let loud = b"said loud\0";
+        assert_eq!(crom_log(component, CROM_LOG_WARN, loud.as_ptr().cast()), CROM_OK);
+        assert!(has(&said(rosout), b"said loud"));
         crom_in_destroy(rosout);
         crom_component_destroy(component);
     }

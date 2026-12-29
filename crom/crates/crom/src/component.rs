@@ -240,7 +240,7 @@ impl<S: Source> ComponentBuilder<S> {
         if let Some(name) = name {
             self.name = name;
         }
-        names::node_fqn(&self.namespace, &self.name)?;
+        let node = names::node_fqn(&self.namespace, &self.name)?;
         let remaps = crate::remap::rules(&arguments, &given, &self.namespace, &self.name)?;
         let mut autostart = self.autostart.unwrap_or(self.domain.is_none());
         let mut domain = match self.domain {
@@ -262,7 +262,6 @@ impl<S: Source> ComponentBuilder<S> {
             // It cannot fail the component: without a daemon, components still talk to each other.
             crate::daemon::ensure_running(&domain);
         }
-        let node = names::node_fqn(&self.namespace, &self.name)?;
         // In a sealed system, only a component it has.
         crate::sealed::check(&domain, &node, None)?;
         let params = Arc::new(ParamShared::new(node.clone(), &[given.as_str(), self.name.as_str()], &arguments)?);
@@ -281,6 +280,7 @@ impl<S: Source> ComponentBuilder<S> {
         let mut made = Component {
             name: self.name,
             namespace: self.namespace,
+            fqn: node,
             clock: Clock::of(&domain)?,
             domain,
             registry: Mutex::new(Registry::new(self.source)),
@@ -372,6 +372,8 @@ impl Transitions {
 pub struct Component<S = ShareDirs> {
     name: String,
     namespace: String,
+    // Its full name, valid since it was made (8.9).
+    fqn: String,
     domain: Domain,
     clock: Clock,
     // Behind a lock so that what the library itself connects for a component (the
@@ -457,9 +459,7 @@ impl<S> Drop for Component<S> {
         // What it said reaches the console before it goes (D-186).
         crate::console::flush();
         if crate::describe::requested() {
-            if let Ok(fqn) = names::node_fqn(&self.namespace, &self.name) {
-                crate::describe::component_gone(&fqn);
-            }
+            crate::describe::component_gone(&self.fqn);
         }
     }
 }
@@ -504,6 +504,11 @@ impl<S: Source> Component<S> {
         &self.namespace
     }
 
+    // Its full name: namespace and name, checked when it was made.
+    pub(crate) fn fqn(&self) -> &str {
+        &self.fqn
+    }
+
     /// Domain the component belongs to.
     pub fn domain(&self) -> &Domain {
         &self.domain
@@ -518,9 +523,7 @@ impl<S: Source> Component<S> {
     /// The modes of the system, to see, follow and change them (D-105). Made before the
     /// component runs: it has a thread of its own, which sends what is asked inside a step.
     pub fn modes(&self) -> Result<crate::modes::Modes, Error> {
-        let fqn =
-            if self.namespace == "/" { format!("/{}", self.name) } else { format!("{}/{}", self.namespace, self.name) };
-        crate::modes::Modes::new(self.domain.clone(), fqn)
+        crate::modes::Modes::new(self.domain.clone(), self.fqn.clone())
     }
 
     /// Asks things of other components of its domain without waiting (D-123): a
@@ -698,7 +701,7 @@ impl<S: Source> Component<S> {
     }
 
     fn join<T: Source>(&mut self, leader: &Component<T>, hook: Option<group::Hook>) -> Result<(), Error> {
-        let name = names::node_fqn(&self.namespace, &self.name)?;
+        let name = self.fqn.clone();
         let wrong = |reason: &str| Error::Cycle { name: name.clone(), reason: reason.to_string() };
         if group::in_hook() {
             return Err(wrong("inside code for a transition: groups are made before their transitions"));
@@ -768,7 +771,7 @@ impl<S: Source> Component<S> {
     /// `work` is code of the transitions of this component (D-180): it uses every guarded
     /// state its cycles use, whatever state the component is in.
     pub fn when_quiet(&self, work: impl FnOnce() -> Result<(), Error> + Send + 'static) {
-        self.life.when_quiet(crate::group::QuietWork::new(self.who(), Box::new(work)));
+        self.life.when_quiet(crate::group::QuietWork::new(self.fqn.clone(), Box::new(work)));
     }
 
     /// Does `work` as [`Component::when_quiet`] does and waits for it (D-180): what it
@@ -790,12 +793,7 @@ impl<S: Source> Component<S> {
         work: impl FnOnce() -> Result<R, Error> + Send + 'static,
         timeout: std::time::Duration,
     ) -> Result<R, Error> {
-        self.life.in_quiet(&self.who(), work, timeout)
-    }
-
-    // Its full name, as its transitions and its cycles are of it (8.9).
-    fn who(&self) -> String {
-        names::node_fqn(&self.namespace, &self.name).unwrap_or_else(|_| self.name.clone())
+        self.life.in_quiet(&self.fqn, work, timeout)
     }
 
     /// What [`Component::transition_with`] needs, apart from the component: for bindings
@@ -804,7 +802,7 @@ impl<S: Source> Component<S> {
     pub fn transitions(&self) -> Result<Transitions, Error> {
         Ok(Transitions {
             life: self.life.clone(),
-            name: names::node_fqn(&self.namespace, &self.name)?,
+            name: self.fqn.clone(),
             follows: self.follows,
             own: self.run_life.clone(),
         })
@@ -842,7 +840,7 @@ impl<S: Source> Component<S> {
     ) -> Result<(EndpointRecord, Capacity), Error> {
         let (record, capacity) = self.unchecked_endpoint(direction, name, ros_type, options, header)?;
         // In a sealed system, only a port it has.
-        crate::sealed::check(&self.domain, &names::node_fqn(&self.namespace, &self.name)?, Some(&record))?;
+        crate::sealed::check(&self.domain, &self.fqn, Some(&record))?;
         Ok((record, capacity))
     }
 
