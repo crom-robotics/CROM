@@ -11217,6 +11217,89 @@ and the runtime disagreeing about the same cycle. The causes were in how CROM wa
   defects (fixed: a parameter was counted as changed after its answer was given, so whoever was
   answered could still read the value before).
 
+### 16.23 Deterministic tests: the engine on virtual time (D-190)
+
+**Status.** Designed and accepted for 1.0 (fmrico 2026-12-29). Not implemented yet.
+
+**The problem.** The protocols are verified deterministically and exhaustively: models,
+every interleaving with loom, Miri, fuzzing (16.18). The layer above them, the engine of
+cycles (schedules, deadlines, skipped periods, life cycle, triggers, chains, the run), is
+tested only on the real clock, with real threads and real waits. Of 2302 tests, 105 test
+files hold 558 `thread::sleep` and 557 `Instant::now`, and 187 assertions are about a
+measured `elapsed()`. Assertions that hold under any load (16.18) make these tests
+not flaky, but they are still not deterministic. One run is not the next. A failure may not
+come back, and a test may pass while a path it means to test did not run. That is not good
+enough for a middleware of critical systems: every test of logic must give the same result,
+and the same trace, on every run, on any machine and under any load.
+
+**Where time comes from today.** The engine reads `Instant::now()` directly in 119 places
+across 22 files of `crom`. It waits with `thread::sleep`, `crom_shm::rt::sleep_until` and
+bells with a time limit. Only the time of the application (stamps, instants, freshness)
+goes through the clock of the domain (`clock.rs`), which a simulator or a recording can
+drive. How long a step takes and when a cycle is due are measured on the monotonic clock of
+the machine.
+
+**Decision.**
+
+1. **One source of engine time.** Every reading of monotonic time and every timed wait of
+   the engine goes through one module of the core (`crom_shm::time`: `now()`,
+   `sleep_until()`, and the time limit of a bell). It replaces the direct calls: a rule of
+   `tools/one_way.sh` refuses `Instant::now`, `thread::sleep` and timed waits elsewhere in
+   the crates of the engine. In production the module calls the same system calls as today.
+2. **Virtual time, for tests only.** `crom::testing::VirtualTime` switches the process to
+   a virtual monotonic clock that starts at zero and moves only by rule. It moves when every
+   thread of the run is waiting on time, never otherwise, and then it jumps straight to the
+   earliest instant any of them waits for. This is discrete-event simulation: a run of an
+   hour at 1 kHz takes the time its steps compute, and no step is ever late because the
+   machine was busy. The clock of the domain follows it, so stamps and freshness are virtual
+   too.
+3. **The cost of a step is declared.** Under virtual time a step costs nothing unless the
+   test says so: `crom::testing::spend(50ms)` inside a step moves that thread's time, as
+   computing would. "A period of 10 ms and a step of 50 ms" then gives four skipped periods,
+   exactly, every time. Deadlines, misses, `on_miss`, budgets, watchdogs and `at_most` are
+   tested this way, and so are their reactions.
+4. **The order of threads is chosen and can be repeated.** Under virtual time only one
+   thread of the run moves at a time. The next one is chosen by a seed that the test gives
+   or that is printed when the test fails, so a failing order can be replayed. A test may
+   run a set of seeds to explore orders. loom still proves the protocols under all
+   interleavings; the seed covers the engine above them.
+5. **Three kinds of tests, each labelled:**
+   - *Logic*, which is most of them. It uses virtual time and asserts exact values: counts,
+     order, instants, what each cycle saw. It never calls `sleep` or `Instant`, and never
+     asserts what was measured. The guard refuses these calls in tests labelled logic.
+   - *Platform*. These are real processes, shared memory between processes, signals,
+     `kill -9`, systemd, the network and the bindings' processes. They use the real clock
+     and assert only what holds under any load (16.18). There are as few of them as the
+     platform needs.
+   - *Timing*. These measure real time and real-time behaviour. They are judged only on a
+     machine prepared to measure (the stress bench, 16.18). In the CI they run, and their
+     verdict says "not judged".
+6. **The same everywhere.** Virtual time and `spend` are features of the core. The C
+   interface (`crom_testing_virtual_time`, `crom_testing_spend`) gives them to the tests of
+   every binding, which only adapt them.
+
+**What it costs in production.** It costs one relaxed atomic load per reading of time, to
+see whether virtual time is on, and no allocation. The stress bench measures it before and
+after the change, and the change keeps that cost within the noise of the bench. Open point
+for the implementation: a runtime switch (above), or a cargo feature enabled only for
+tests. The feature costs nothing at run time, but workspace builds unify features, so a
+test build of one crate would turn it on for all.
+
+**What stays non-deterministic, and why.** The kernel decides when another process runs.
+The futex and the shared memory between processes are the kernel's. Real-time behaviour is
+real by definition. These belong to the platform and timing kinds, and the protocols under
+them are covered by loom and the models.
+
+**Proof.** Two runs of a logic test with the same seed give byte-identical traces and
+reports, under a load of twice the processors. One test per reaction of 8.13 asserts the
+exact count of misses or skips. The guard of item 1 has no exception.
+
+**Migration.** First the module and the guard (item 1), with no change in behaviour. Then
+virtual time and `spend`, with the tests of `run.rs`. Then the test files, one file per
+commit, ordered by how often they use `sleep` and `elapsed`. A test that cannot move to
+virtual time says which platform fact it needs, or it becomes a platform test. The CI
+reports how many tests remain to move, until none are left.
+
 ## 17. Packages, build, distribution and platforms
 
 CROM is built, tested and released with the tools the ROS community already uses: its
@@ -16363,3 +16446,4 @@ When you add a decision, add its row.
 | D-187 | 8.36 A real-time thread opens no file | 8.3, 8.22, D-170, D-184, Aud-9 |
 | D-188 | 5.21 A writer of a domain file waits in the kernel | 5.12, 16.8, 8.36, SR-20 |
 | D-189 | 8.11 The process says things on /rosout | 8.11, 9.3, 13.11, D-124, D-179, D-186 |
+| D-190 | 16.23 Deterministic tests: the engine on virtual time | 16.18, 8.13, 16.3, D-29, D-118 |
