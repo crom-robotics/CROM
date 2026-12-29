@@ -159,6 +159,29 @@ fn a_component_says_things_itself_through_one_writer() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// `--disable-rosout-logs`, as in ROS 2: no logger of the component writes /rosout, neither its
+// own, made with it, nor one taken later; the console still gets everything.
+#[test]
+fn told_to_keep_off_rosout_no_logger_of_it_writes_there() {
+    let dir = dir();
+    let domain = Domain::with_dir(7, &dir).unwrap();
+    let mut quiet = Component::builder("quiet")
+        .domain(domain)
+        .interfaces(interfaces(true))
+        .arguments(["quiet", "--ros-args", "--disable-rosout-logs"])
+        .build()
+        .unwrap();
+    let mut watcher = component(&dir, "/", "watcher", true);
+    let mut rosout = watcher.connect_in::<Log>("/rosout").unwrap();
+    assert!(quiet.info("only on the console"));
+    let mut later = quiet.logger();
+    assert!(!later.publishes() && later.warn("nor this"));
+    assert_eq!(rosout.drain(|_, _| {}).unwrap(), 0);
+    // Only the watcher writes /rosout.
+    assert_eq!(rosout.writers(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn logging_never_fails_the_component() {
     let dir = dir();

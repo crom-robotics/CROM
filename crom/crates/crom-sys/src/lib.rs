@@ -802,8 +802,8 @@ fn wrapped(inner: Component) -> crom_component_t {
 }
 
 // The component of the process (D-124): what a NULL component means where the header says
-// so. Made the first time it is needed, called as the program and out of the graph of ROS 2
-// (crom::process), and kept until the process ends.
+// so. Made the first time it is needed, called as the program, without services (crom::process),
+// and kept until the process ends.
 pub(crate) fn process() -> Result<&'static crom_component_t, Fail> {
     static MADE: Mutex<Option<&'static crom_component_t>> = Mutex::new(None);
     let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

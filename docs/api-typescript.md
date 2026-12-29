@@ -103,8 +103,8 @@ otherwise (`CROM_LOG_LEVEL=debug`).
 `info('...')` from `@crom/node` (and `debug`, `warn`, `error`, `fatal`, `log(level, text)`),
 functions of the package, say it as the component of the process (D-124), for a program without a component of its own: a
 step of an activity of the process, a callback, main. The same line with the name of the
-program, on the console and in the black box, not on `/rosout` (the component of the process
-is out of the graph of ROS 2).
+program, on the console, in the black box and on `/rosout`, as the node named after the
+program (D-189).
 
 ## Starting, stopping and errors
 

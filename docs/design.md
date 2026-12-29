@@ -2878,7 +2878,7 @@ go. Where the table orders an activity, the table says its period and offset.
 
 An `rclcpp` program can take from CROM rate, deadlines, reactions, real time and visibility in `crom ps` without knowing `crom::Component`. An activity created without a component belongs to **the component of the process**, which the core creates the first time it is needed, named after the program (the name of the script without extension when the program is an interpreter).
 
-It is not a new concept for the core: it is a component like the others, with its life cycle, its status pages (`/motor:control`), its trace and its black box. The differences are that the program does not see it, that it **does not appear in the ROS 2 graph** (the program already has its own nodes) and that it has no parameter or life-cycle services (`ComponentBuilder::hidden`). Its life cycle exists all the same, because the reactions `Deactivate` and `Fault` need it, and is reached with `crom lifecycle set /motor ...`.
+It is not a new concept for the core: it is a component like the others, with its life cycle, its status pages (`/motor:control`), its trace and its black box. The differences are that the program does not see it and that it has no parameter or life-cycle services (`ComponentBuilder::hidden`): the program already has its own nodes for those. In the ROS 2 graph it is a node named after the program with `/rosout` as its only publication (D-189, below). Its life cycle exists all the same, because the reactions `Deactivate` and `Fault` need it, and is reached with `crom lifecycle set /motor ...`.
 
 ```cpp
 crom::Activity control("control", crom::Schedule::every(2ms).deadline(1ms));
@@ -2905,10 +2905,55 @@ rest, printf-like as a component's; Python `crom.info(...)`; Ada `Crom.Log_Info 
 component; TypeScript `info(...)` of `@crom/node`. One logger in the core (`crom::process`), made
 with the component of the process (`process::adopt`, also by the C layer that makes its own):
 the line of a component with the name of the program, the console queue of D-186 (no
-allocation, no system call in a step) and the black box. Not on `/rosout`: the component of the
-process stays out of the graph of ROS 2. Tests: `crom/tests/process.rs` (a real-time step that
-logs allocates nothing), `crom-sys/tests/process.rs`, `test_watch.cpp`, Python, Ada and
-TypeScript process tests; `run_process` and `ros2_with_crom` in every language.
+allocation, no system call in a step) and the black box. On `/rosout` too, since D-189: the
+logger of the process is the own logger of its component. Tests: `crom/tests/process.rs` (a
+real-time step that logs allocates nothing), `crom-sys/tests/process.rs`, `test_watch.cpp`,
+Python, Ada and TypeScript process tests; `run_process` and `ros2_with_crom` in every language.
+
+#### The process says things on `/rosout` (D-189)
+
+**Status.** Implemented. Accepted (fmrico 2026-12-29).
+
+**The problem.** The component of the process was `hidden`, and `hidden` meant three things: no
+parameter services, no life-cycle services and no `/rosout` writer. Its logger was therefore a
+special case (`process_logger`: console and black box only), a second way to log next to the
+logger of a component, and what a program said through `crom::process::info` and its
+equivalents never reached `rqt_console` or `ros2 topic echo /rosout`.
+
+**Decision.** `hidden` keeps meaning only: no parameter services and no life-cycle services.
+It no longer removes `/rosout`. The component of the process opens its `/rosout` writer when it
+is made, as every component does (D-179), and its own logger, made with it, is the logger of the
+process (`process::adopt` takes it): the special case `process_logger` is gone, and there is one
+way to log. The writer and the logger are made with the component, never at its first line: a
+first line said from a real-time step allocates nothing and makes no system call. Every
+component's logger is made when it is made, and `--disable-rosout-logs` or a component that only
+describes itself keeps every logger of the component off `/rosout`, not only the first. The API of
+the logger of the process is the same in every language (Rust `crom::process::{info, ..}`, C
+`crom_log(NULL, ..)`, C++ `crom::info(..)`, Python `crom.info`, Ada `Crom.Log_Info`, TypeScript
+`info`): only where its lines go changes.
+
+**Consequence, accepted.** The process appears in the ROS 2 graph (`ros2 node list`) as a node
+named after the program, with `/rosout` as its only publication; the node of the process has
+the program's name and no other. A `crom_ros2` program whose `rclcpp` or `rclpy` node has the
+program's name shows two nodes of one name, as ROS 2 does for two nodes named alike; giving
+the ROS 2 node another name avoids it.
+
+**Found while building it.** The first write of an output that no activity names, from a
+step of a component that runs one activity, touched a thread-local of the run for the first
+time in that thread, and glibc allocated to register its destructor: `test_watch.cpp` counted
+it (the Rust allocator does not see what libc allocates). The thread of an activity now sets it
+when it starts (`Running::enter`), before any step.
+
+**What it replaces.** `Component::process_logger` (`log.rs`); the rule "a hidden component has
+no `/rosout`" (`component.rs`); the paragraphs that said the process is out of the graph of ROS 2.
+
+**Tests.** `crom/tests/process.rs`: the process is on record with `/rosout` only, and what its
+real-time steps and `main` say reaches `/rosout` with the program's name, one writer, no
+allocation. `crom/tests/no_syscalls.rs`
+(`a_step_of_the_process_says_it_on_rosout_without_system_calls`): a step that logs through the
+process makes no system call, and every line reaches `/rosout`. `crom/tests/lifecycle_services.rs`:
+a hidden component offers only its `/rosout`. Through the bindings: `crom-sys/tests/process.rs`
+(`crom_log(NULL, ..)`), `test_watch.cpp`, the Python, Ada and TypeScript process tests.
 
 ### 8.12 Starting and stopping: `init`, `ok`, `why` (D-129)
 
@@ -4350,7 +4395,7 @@ dangle); `crom::run` that took no container; stamps of messages that needed
   never one into the other; Python fields of those types take a `crom.Time`/`crom.Duration`,
   and `crom.Time(stamp)` reads one.
 - **Every component in the ROS 2 graph.** A component opens its `/rosout` when it is made, as
-  a ROS 2 node does (13.11), unless hidden, describing itself, or given
+  a ROS 2 node does (13.11), hidden ones too (D-189), unless describing itself or given
   `--disable-rosout-logs`: the gateway announces it with its publisher even without topics.
 - **An activity of the process from a method.** C++ `crom::Activity(name, schedule,
   &Class::method, this)`, for a method with the cycle or without it, assigned to a member
@@ -4624,7 +4669,7 @@ Decisions:
 1. **Only components written to be governed offer the services**: `managed(true)`, or an initial state other than active. `Schedule::lifecycle_services(bool)` overrides. A plain component is not filled with services it does not use, and is still governed with `crom lifecycle`.
 2. **ROS numbers**: `shutdown` is 5, 6 or 7 depending on the starting state. The intermediate states (`configuring` and the like) are only announced as destinations in the lists; the component does not pass through them.
 3. Without `lifecycle_msgs` installed there are no services and nothing else changes.
-4. The process component of D-124 is outside the ROS 2 graph and offers none.
+4. The process component of D-124 offers none: in the ROS 2 graph it has only its `/rosout` (D-189).
 
 **Why.** The services are ordinary CROM services, so the life cycle towards ROS 2 costs no new bridge code and inherits everything the service bridge guarantees.
 
@@ -7039,8 +7084,9 @@ nothing travels if nobody asks.
 
 **Rules.**
 - Never hide a CROM-only topic from the ROS graph. The exceptions are the hidden topics that
-  carry services and actions (D-52), which are announced as the services they are, and the
-  component of a process that has no explicit component (D-124).
+  carry services and actions (D-52), which are announced as the services they are. The
+  component of a process that has no explicit component (D-124) is announced only with its
+  `/rosout` (D-189).
 - Never send data outside without a consumer outside.
 - A topic that does not cross because of a policy (`Options::local()`, the `export`/`import`
   lists, access rules) is said to be held back by `crom why` and `crom graph`. It does not
@@ -7351,7 +7397,7 @@ A component logs with a level (debug, info, warn, error, fatal).
 
 A component opens its `/rosout` when it is made, as a ROS 2 node does (D-179): the gateway
 announces it, with that publisher, in the ROS 2 graph (`ros2 node list`) even if it has no
-topic; not a hidden one, nor one given `--disable-rosout-logs`.
+topic; hidden ones too (D-189), but not one given `--disable-rosout-logs`.
 Every record goes to two places: the console, in the ROS 2 console format, and `/rosout` as
 `rcl_interfaces/msg/Log` with the node name, where `rqt_console` and `ros2 topic echo /rosout`
 see it. `/rosout` is an output with a history of 64 messages, so the gateway forwards every
@@ -7444,7 +7490,8 @@ violation of the one-definition rule.
 5. **Scheduled loops without a component (see D-124).** An `rclcpp` program can create
    `crom::Activity` objects and call `crom::run` without ever creating a `crom::Component`.
    The activities belong to a hidden "component of the process" named after the program, which
-   appears in `crom ps` but not in the ROS 2 graph, because the program already has its nodes.
+   appears in `crom ps` and, in the ROS 2 graph, only as a node of that name with its `/rosout`
+   (D-189): no services, because the program already has its nodes.
    This is the gentlest way in: an existing node gains rate, deadline, reactions, real time
    and visibility, and keeps everything else.
 6. **Signals (see D-129).** One party takes Ctrl-C: CROM. `crom::rclcpp::init(argc, argv)`
@@ -7608,8 +7655,8 @@ ROS 2 tool needs to see a deployed robot (see D-97).
 
 Known limits: `ros2 action` does not show a local action *client* as such until it asks;
 recordings compressed by `ros2 bag` are not read (the error says how to convert them); the
-hidden component of a process (D-124) is not in the ROS 2 graph, so `ros2 lifecycle` does not
-see it.
+hidden component of a process (D-124) offers no life-cycle services (it is in the ROS 2 graph
+only with its `/rosout`, D-189), so `ros2 lifecycle` does not see it.
 
 **Type description service (Aud-31).** ROS 2 nodes serve `~/get_type_description`, which lets
 a tool obtain a message definition from the node that uses it. Every CROM component answers
@@ -16305,3 +16352,4 @@ When you add a decision, add its row.
 | D-186 | 13.23 A step never writes the console | 13.11, 22, D-47 |
 | D-187 | 8.36 A real-time thread opens no file | 8.3, 8.22, D-170, D-184, Aud-9 |
 | D-188 | 5.21 A writer of a domain file waits in the kernel | 5.12, 16.8, 8.36, SR-20 |
+| D-189 | 8.11 The process says things on /rosout | 8.11, 9.3, 13.11, D-124, D-179, D-186 |

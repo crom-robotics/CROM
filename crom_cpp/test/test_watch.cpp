@@ -26,6 +26,7 @@
 #include "gtest/gtest.h"
 
 #include "crom/crom.hpp"
+#include "crom/rcl_interfaces/msg/log.hpp"
 
 namespace
 {
@@ -96,6 +97,11 @@ TEST(Watch, a_step_of_the_process_says_things_without_allocating)
   setenv("CROM_SHM_DIR", dir.c_str(), 1);
   setenv("CROM_AUTOSTART", "0", 1);
   {
+    // Whoever reads /rosout, there before the process says anything (D-189).
+    crom::Component watcher("watcher");
+    crom::Options options;
+    options.depth = 100;
+    auto rosout = watcher.connect_in<crom::rcl_interfaces::msg::Log>("/rosout", options);
     crom::Activity talk(
       "talk", rt(20), [](crom::Cycle & cycle) {
         // Nothing in hand: what it says is said as the process.
@@ -106,6 +112,16 @@ TEST(Watch, a_step_of_the_process_says_things_without_allocating)
     ASSERT_EQ(reports.activities.size(), 1u);
     EXPECT_EQ(reports.activities[0].steps, 20u);
     EXPECT_EQ(reports.activities[0].allocations, 0u);
+    // Every line reached /rosout, as the node called as the program.
+    std::vector<std::string> lines;
+    rosout.drain(
+      [&](const crom::rcl_interfaces::msg::Log & m, const crom::SampleInfo &) {
+        lines.push_back(m.name + " " + std::to_string(m.level) + " " + m.msg);
+      });
+    ASSERT_EQ(lines.size(), 40u);
+    EXPECT_EQ(lines[0], "test_watch 20 cycle 1 of the process");
+    EXPECT_EQ(lines[1], "test_watch 30 a warning of the process");
+    EXPECT_EQ(lines[39], "test_watch 30 a warning of the process");
   }
   std::filesystem::remove_all(dir);
 }

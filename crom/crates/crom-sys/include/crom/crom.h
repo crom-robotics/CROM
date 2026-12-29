@@ -1865,9 +1865,9 @@ void crom_asked_destroy(crom_asked_t * asked);
  * real time and `crom ps` without making a component: crom_activity_create, crom_run,
  * crom_cycle_create_named and crom_now_ns take NULL as the component of the process. It is
  * made the first time it is needed, called as the program, in the domain of the environment,
- * and it is out of the graph of ROS 2 (no services of parameters or of a managed node: the
- * program has its own nodes); `crom ps`, `crom lifecycle` and the traces see it as any
- * component. One per process, kept until it ends. */
+ * without services of parameters or of a managed node (the program has its own nodes): in the
+ * graph of ROS 2 it is a node of that name with its /rosout only (D-189); `crom ps`,
+ * `crom lifecycle` and the traces see it as any component. One per process, kept until it ends. */
 
 /* ---- Activities and chains (D-87) ----
  *
@@ -2434,8 +2434,8 @@ typedef enum crom_log_level_t
  * goes into the queue of the console, which a thread of CROM writes (D-186). In a step, say
  * things with it, never with printf or fprintf(stderr, ...), which wait for the console.
  * A null `component` says it as the component of the process (1.14, D-124): for the steps of
- * its activities, on the console and in the black box (not on /rosout: it is out of the graph
- * of ROS 2). */
+ * its activities, on the console, in the black box and on /rosout, as the node named after the
+ * program (D-189). */
 crom_status_t crom_log(crom_component_t * component, int32_t level, const char * message);
 
 /** The same with a text of `length` bytes (it may be NULL when `length` is 0). The one rule

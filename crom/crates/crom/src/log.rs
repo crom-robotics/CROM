@@ -138,8 +138,8 @@ fn fitted(text: &str) -> &str {
 }
 
 impl<S: Source> Component<S> {
-    // Its own logger, made the first time: when the component is made (D-179), as a node of
-    // ROS 2 opens its `/rosout`.
+    // Its own logger, made with the component (D-179, D-189), as a node of ROS 2 opens its
+    // `/rosout`; made again only if the process took it (D-189).
     pub(crate) fn own_logger(&mut self) -> &mut Logger {
         let had = self.log.get_mut().unwrap_or_else(|e| e.into_inner()).take();
         let log = match had {
@@ -188,7 +188,11 @@ impl<S: Source> Component<S> {
         // What ROS 2 uses for /rosout: the last thousand messages for whoever comes late.
         // The last messages are kept: several in a row must all get through.
         let options = Options { depth: 1000, transient_local: true, ..Options::default() };
-        let out = self.connect_out_as::<Log>("/rosout", options, crate::shape::Class::Log).ok();
+        let out = if self.rosout {
+            self.connect_out_as::<Log>("/rosout", options, crate::shape::Class::Log).ok()
+        } else {
+            None
+        };
         let level = std::env::var("CROM_LOG_LEVEL").ok().and_then(|l| Level::from_name(&l)).unwrap_or(Level::Info);
         let clock = Some(self.clock().clone());
         let teller = crate::report::Teller::of(self.domain());
@@ -203,26 +207,6 @@ impl<S: Source> Component<S> {
             line: 0,
         };
         Logger { name, out, message, level, console: true, clock, teller }
-    }
-}
-
-impl<S: Source> Component<S> {
-    // The logger of the component of the process (D-124): on the console and in the black
-    // box, not on `/rosout`, as the component stays out of the graph of ROS 2.
-    pub(crate) fn process_logger(&self) -> Logger {
-        let level = std::env::var("CROM_LOG_LEVEL").ok().and_then(|l| Level::from_name(&l)).unwrap_or(Level::Info);
-        let name = logger_name(self.namespace(), self.name());
-        let message = Log {
-            stamp_ns: 0,
-            level: 0,
-            name: name.clone(),
-            msg: String::new(),
-            file: String::new(),
-            function: String::new(),
-            line: 0,
-        };
-        let teller = crate::report::Teller::of(self.domain());
-        Logger { name, out: None, message, level, console: true, clock: Some(self.clock().clone()), teller }
     }
 }
 

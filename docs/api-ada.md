@@ -704,8 +704,8 @@ it is, is handed to the thread of the console and written on `/rosout` without w
 `Crom.Log_Info ("...")` without a component (and `Log_Debug`, `Log_Warn`, `Log_Error`,
 `Log_Fatal`, `Crom.Log (Level, ...)`, `Crom.Set_Log_Level (Level)`) says it as the component of the process (D-124), for a program without a component of its own: a
 step of an activity of the process, a callback, main. The same line with the name of the
-program, on the console and in the black box, not on `/rosout` (the component of the process
-is out of the graph of ROS 2); it allocates nothing in a step either.
+program, on the console, in the black box and on `/rosout`, as the node named after the
+program (D-189); it allocates nothing in a step either.
 
 An output connected with `History => 32` in its options keeps its last messages, and
 `Drain` on any input of the topic delivers every one of them, oldest first.

@@ -196,8 +196,8 @@ package Crom is
 
    --  The same as the component of the process (D-124), for a program without a component of
    --  its own: a step of an activity of the process, a callback, the main procedure. On the
-   --  standard error and in the black box (not on /rosout: the component of the process is
-   --  out of the graph of ROS 2); in a step it never waits and allocates nothing (D-186).
+   --  standard error, in the black box and on /rosout, as the node named after the program
+   --  (D-189); in a step it never waits and allocates nothing (D-186).
    procedure Log (Level : Log_Level; Message : String);
    --  Logs a diagnostic message of the process.
    procedure Log_Debug (Message : String);
