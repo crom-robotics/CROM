@@ -37,6 +37,13 @@ knew of the domain before is forgotten. `start` and `status` say the domain, and
 your shell is on another one. With `CROM_SHM_DIR` set, the domain is fixed and is not
 changed from the page.
 
+What is on other machines (ROS 2 nodes, the components of a robot) comes through the `cromd`
+of the domain. Crom Manager starts it if there is none, as a component does, and keeps it for
+as long as it runs: a `cromd` started on demand does not leave while Crom Manager looks
+through it (D-191). It
+finds a robot without being told: the router of this computer if one listens, else the robot
+deployed to last in the domain (see `crom daemon`).
+
 There is one Crom Manager per user. It writes down where it runs in
 `$XDG_RUNTIME_DIR/crom/manager.json`; if the server is gone, `status` and `start` notice it
 and clean up. What the server writes goes to `manager.log`, next to that file.

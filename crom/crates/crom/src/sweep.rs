@@ -35,7 +35,7 @@ pub struct Swept {
     /// Files half written by processes that died writing them.
     pub partials: usize,
     /// Other leftovers: marks of dead daemons, answers nobody waits for, old traces asked
-    /// of other machines.
+    /// of other machines, leases of tools that are gone (D-191).
     pub others: usize,
 }
 
@@ -59,7 +59,7 @@ pub fn domain(domain: &Domain) -> Swept {
     swept.controls = crom_shm::control::remove_dead_controls(&domain.control_dir());
     swept.partials =
         crom_shm::files::sweep_partials(domain.shm_dir()) + crom_shm::files::sweep_partials(&domain.endpoints_dir());
-    swept.others = others(domain);
+    swept.others = others(domain) + crate::daemon::sweep_observers(domain);
     swept
 }
 
@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(swept, Swept { status: 0, traces: 0, controls: 0, partials: 2, others: 2 }, "{swept:?}");
         let mut left: Vec<String> =
             std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        left.retain(|n| !["endpoints", "status", "control", "lifelines", "trace"].contains(&n.as_str()));
+        left.retain(|n| !["endpoints", "status", "control", "lifelines", "observers", "trace"].contains(&n.as_str()));
         left.sort();
         let mut want = vec![
             format!(".cromd-start-{mine}"),

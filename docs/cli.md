@@ -878,11 +878,12 @@ what could be read.
 
 ```
 $ crom daemon
-cromd of domain 0: pid 3184875, started by a component: it leaves once the domain has had no component for a while
+cromd of domain 0: pid 3184875, started on demand: it leaves once, for a while, the domain has had no component, no tool has looked through it (crom, Crom Manager) and no daemon of another machine is there
   reaches the router (tcp/localhost:7447), security off
+  hears the daemons of icreate3
 $ crom daemon restart
 cromd (pid 3184875) stopped
-cromd of domain 0 started again: pid 3712004, started by a component: it leaves once the domain has had no component for a while
+cromd of domain 0 started again: pid 3712004, started on demand: it leaves once, for a while, the domain has had no component, no tool has looked through it (crom, Crom Manager) and no daemon of another machine is there
   security off
 ```
 
@@ -1087,7 +1088,7 @@ level is `CROM_LOG_LEVEL`).
 | `CROM_ZENOH_ROUTER` | The router `cromd` reaches (`tcp/localhost:7447` by default) |
 | `CROM_AUTOSTART` | `0`: a component does not start `cromd` when there is none |
 | `CROM_ACTOR` | On behalf of whom this program acts (`crom-web:alice`): written with every change it asks for (`crom audit`), and the cause of `crom mode set`, the mark of `crom blackbox mark` and who made a release name it instead of `user@machine` |
-| `CROM_IDLE_EXIT` | Seconds without components after which a `cromd` started on demand leaves (30) |
+| `CROM_IDLE_EXIT` | Seconds without components, tools that look through it or daemons of other machines after which a `cromd` started on demand leaves (30) |
 | `CROM_STATS_PERIOD` | Seconds between the counters `cromd` prints on its output (off by default) |
 | `CROM_LOG_LEVEL` | The level of the messages of a program: `debug`, `info` (the default), `warn`, `error`, `fatal` |
 | `CROM_BLACKBOX` | `1`: this process writes the black box even if the system does not ask for it |

@@ -131,6 +131,37 @@ impl World {
         self.children.push(command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     }
 
+    // A tool process that looks outside the domain (D-191), as `crom graph` or Crom Manager
+    // do: it holds a lease, and the daemon it starts stays while it lives. It looks until its
+    // input is closed ([`World::release`]).
+    fn observer(&mut self) {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "observer_entry", "--nocapture", "--test-threads=1"]);
+        self.environment(&mut command);
+        command.env("CROMD_AUTO_TEST_OBSERVE", "1");
+        self.children.push(command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    }
+
+    // The tool process stops looking, and ends.
+    fn release(&mut self, index: usize) {
+        drop(self.children[index].stdin.take());
+        assert!(self.children[index].wait().unwrap().success());
+    }
+
+    // What the daemon says of the network, while one holds the domain.
+    fn network(&self) -> Option<crom::daemon_state::NetworkStatus> {
+        crom::daemon_state::NetworkStatus::read(&self.domain())
+    }
+
+    // Waits until the autostarted daemon has left, at most `within`; whether it did.
+    fn daemon_left_within(&self, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        while self.daemon_running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        !self.daemon_running()
+    }
+
     fn daemon_running(&self) -> bool {
         FileLock::is_held(&self.domain().daemon_lock()).unwrap()
     }
@@ -188,6 +219,72 @@ fn component_entry() {
         out.set(&Text("alive".into())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+// Entry point of the tool processes. Does nothing in a normal run.
+#[test]
+fn observer_entry() {
+    if std::env::var("CROMD_AUTO_TEST_OBSERVE").is_err() {
+        return;
+    }
+    let domain = Domain::from_env().unwrap();
+    let _observing = crom::daemon::Observing::start(&domain);
+    // Until the test closes its input.
+    let mut nothing = String::new();
+    let _ = std::io::stdin().read_line(&mut nothing);
+}
+
+#[test]
+fn a_tool_that_looks_outside_keeps_the_daemon_while_it_looks() {
+    // D-191: a daemon that would leave after 1 s without components stays while a tool
+    // looks, as long as it looks, and leaves after it.
+    let mut world = World::new();
+    let (_router, _sub, _graph) = world.router();
+    world.observer();
+    eventually("the daemon the tool started", || world.daemon_running().then_some(()));
+    // Longer than it would wait without the tool: a bound that only says it stayed.
+    assert!(!world.daemon_left_within(Duration::from_secs(3)), "it left while a tool looked: {}", world.log());
+    world.release(0);
+    assert!(world.daemon_left_within(Duration::from_secs(15)), "it stayed after the tool: {}", world.log());
+    assert!(world.log().contains("leaving"), "{}", world.log());
+}
+
+#[test]
+fn a_tool_that_is_killed_keeps_nothing() {
+    let mut world = World::new();
+    let (_router, _sub, _graph) = world.router();
+    world.observer();
+    eventually("the daemon the tool started", || world.daemon_running().then_some(()));
+    // Killed: its lease stays on disk, and its process is gone.
+    world.children[0].kill().unwrap();
+    world.children[0].wait().unwrap();
+    assert!(world.daemon_left_within(Duration::from_secs(10)), "a dead tool kept it: {}", world.log());
+}
+
+#[test]
+fn the_daemon_of_another_machine_of_the_domain_keeps_it() {
+    let mut world = World::new();
+    // The other machine: its daemon listens where this one reaches the domain.
+    let other_dir = world.dir.with_extension("other");
+    let _ = std::fs::remove_dir_all(&other_dir);
+    let other = eventually("the other daemon", || {
+        let mut config = cromd::GatewayConfig::new(
+            Domain::with_dir(DOMAIN, &other_dir).unwrap(),
+            Config::listening_peer(&world.endpoint),
+        );
+        config.host = Some("other-machine".into());
+        cromd::Gateway::start(config).ok()
+    });
+    world.observer();
+    // The tool lets go once the daemon says it hears the other machine: then only that keeps it.
+    eventually("the other machine heard", || {
+        world.network().is_some_and(|n| n.machines == ["other-machine"]).then_some(())
+    });
+    world.release(0);
+    assert!(!world.daemon_left_within(Duration::from_secs(3)), "it left with another daemon there: {}", world.log());
+    drop(other);
+    let _ = std::fs::remove_dir_all(&other_dir);
+    assert!(world.daemon_left_within(Duration::from_secs(15)), "it stayed after the other left: {}", world.log());
 }
 
 #[test]

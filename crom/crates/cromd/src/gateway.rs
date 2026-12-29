@@ -270,6 +270,8 @@ pub struct Gateway {
     // Its thread of control: stopped (woken wherever it sleeps, D-96) and joined when dropped.
     _control: crom_shm::Worker,
     zid: String,
+    // The other daemons of the domain, as the state hears them.
+    hosts: Arc<Mutex<crate::rewire::Daemons>>,
 }
 
 // What time it is by the clock files are stamped with (coarser than the system's: a
@@ -434,7 +436,7 @@ impl Gateway {
             counters: counters.clone(),
             external,
             _liveliness: liveliness,
-            hosts,
+            hosts: hosts.clone(),
             origins,
             host,
             _daemons: daemons,
@@ -501,7 +503,7 @@ impl Gateway {
             // Dropping the state stops the forwarders and withdraws every token.
         })
         .map_err(GatewayError::Io)?;
-        Ok(Gateway { counters, _control: control, zid })
+        Ok(Gateway { counters, _control: control, zid, hosts })
     }
 
     /// Zenoh session id of the gateway.
@@ -512,6 +514,12 @@ impl Gateway {
     /// What the gateway has done so far.
     pub fn stats(&self) -> Stats {
         self.counters.snapshot()
+    }
+
+    /// Whether the daemon of another machine of the domain is there (D-191): that machine
+    /// is at work, and this daemon is the way to it.
+    pub fn others_live(&self) -> bool {
+        !self.hosts.lock().unwrap_or_else(|e| e.into_inner()).live.is_empty()
     }
 }
 
@@ -763,6 +771,11 @@ impl State {
             security: self.config.security.as_ref().map(|s| s.describe()).unwrap_or_default(),
             restart: changed.then(|| now.describe()),
             policy: self.config.policy.clone(),
+            machines: {
+                let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+                let machines: std::collections::BTreeSet<String> = hosts.live.values().cloned().collect();
+                machines.into_iter().collect()
+            },
         };
         if let Err(e) = said.write(&self.config.domain) {
             self.problem("network status".into(), &format!("cannot say whether it reaches the router: {e}"));
@@ -1758,22 +1771,14 @@ impl Drop for State {
 }
 
 /// How many endpoints of live processes the domain has on this machine.
-/// Whether a daemon started on demand is still wanted: a process (other than itself) has a
-/// component in the domain, with ports or with cycles only, or the tools of `crom` looked
-/// outside through it less than `within` ago (D-95).
+/// Whether a daemon started on demand is wanted by this machine: a process (other than itself)
+/// has a component in the domain, with ports or with cycles only, or a tool looks outside
+/// through it or did less than `within` ago (its lease, D-191). Another daemon of the domain, which only the gateway hears,
+/// keeps it too ([`Gateway::others_live`]).
 pub fn in_use(domain: &Domain, within: Duration) -> bool {
     let mut users = crom::users::of(domain);
     users.processes.remove(&std::process::id());
-    !users.processes.is_empty() || observed_within(domain, within)
-}
-
-// When the tools last looked outside (the time of the mark they touch).
-fn observed_within(domain: &Domain, within: Duration) -> bool {
-    std::fs::metadata(domain.observed_mark())
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|at| at.elapsed().ok())
-        .is_some_and(|ago| ago < within)
+    !users.processes.is_empty() || crom::daemon::looked_within(domain, within)
 }
 
 /// Bytes of a publisher id that name the session.

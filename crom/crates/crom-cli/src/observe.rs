@@ -13,12 +13,12 @@
 // limitations under the License.
 
 //! The tools look outside this machine through the daemon of the domain (D-95): they
-//! start it if it is not there, as a component does, and keep it while they are used,
-//! so that watching a robot from a laptop needs nothing but the commands.
+//! start it if it is not there, as a component does, and keep it while they are used
+//! (D-191), so that watching a robot from a laptop needs nothing but the commands.
 
 use crate::Command;
 use crom::Domain;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Whether a command looks at what is outside this machine (ROS 2 nodes, other machines).
 pub fn looks_outside(command: &Command) -> bool {
@@ -48,55 +48,12 @@ pub fn looks_outside(command: &Command) -> bool {
     )
 }
 
-/// Says that the tools look outside now, and starts the daemon if there is none
-/// (`CROM_AUTOSTART=0` still says no). One just started is given `ready_within` to reach
-/// the router and hear of what is there; returns whether one was started.
-pub fn observe(domain: &Domain, ready_within: Duration) -> bool {
-    let _ = domain.ensure_private();
-    touch(&domain.observed_mark());
-    if !crom::daemon::ensure_running(domain) {
-        return false;
-    }
-    wait_ready(domain, ready_within);
-    true
-}
-
-/// Says that the tools have just looked when it goes: kept for the length of a command,
-/// which may take a while (an echo, a recording), so that the daemon counts from its last
-/// use, however the command ends.
-pub struct Using(Domain);
-
-impl Using {
-    /// Kept while a command that looks outside runs.
-    pub fn new(domain: &Domain) -> Self {
-        Using(domain.clone())
-    }
-}
-
-impl Drop for Using {
-    fn drop(&mut self) {
-        touch(&self.0.observed_mark());
-    }
-}
-
-// The mark the daemon reads: its time is when the tools last looked.
-fn touch(path: &std::path::Path) {
-    if let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path) {
-        let _ = file.set_modified(std::time::SystemTime::now());
-    }
-}
-
-// A daemon just started is ready once it says whether it reaches the router and, if it
-// does, a moment later (what is outside arrives right after the router is reached).
-fn wait_ready(domain: &Domain, within: Duration) {
-    let end = Instant::now() + within;
-    while Instant::now() < end {
-        // Waiting is using it: it must not leave meanwhile.
-        touch(&domain.observed_mark());
-        if crom::daemon_state::NetworkStatus::read(domain).is_some_and(|n| n.reached) {
-            std::thread::sleep(Duration::from_millis(700).min(end.saturating_duration_since(Instant::now())));
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+/// Looks outside for as long as it is kept (a lease, D-191): the daemon is started if
+/// there is none (`CROM_AUTOSTART=0` still says no) and stays while the command runs, and
+/// a while after. One just started is given `ready_within` to reach the router and hear
+/// of what is there.
+pub fn observe(domain: &Domain, ready_within: Duration) -> crom::daemon::Observing {
+    let observing = crom::daemon::Observing::start(domain);
+    observing.wait_ready(ready_within);
+    observing
 }

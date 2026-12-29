@@ -33,6 +33,9 @@ pub struct NetworkStatus {
     pub restart: Option<String>,
     /// What it lets leave and enter the machine (D-77).
     pub policy: Policy,
+    /// The other machines of the domain whose daemon it hears (D-191): while one is there,
+    /// a daemon started on demand stays. Version 2 of the file; none in version 1.
+    pub machines: Vec<String>,
 }
 
 fn list(l: &Option<Vec<String>>) -> String {
@@ -54,12 +57,13 @@ fn unlist(text: &str) -> Option<Vec<String>> {
 impl NetworkStatus {
     /// As its file holds it.
     pub fn encode(&self) -> String {
-        let mut w = Writer::new("daemon-network", 1);
+        let mut w = Writer::new("daemon-network", 2);
         w.line(&["router", record::flag_text(self.reached)])
             .line(&["at", &self.at])
             .line(&["security", &self.security])
             .line(&["export", &list(&self.policy.export)])
-            .line(&["import", &list(&self.policy.import)]);
+            .line(&["import", &list(&self.policy.import)])
+            .line(&["machines", &list(&Some(self.machines.clone()))]);
         if let Some(restart) = &self.restart {
             w.line(&["restart", restart]);
         }
@@ -68,7 +72,7 @@ impl NetworkStatus {
 
     /// What [`NetworkStatus::encode`] wrote; `None` if it is not that.
     pub fn decode(text: &str) -> Option<NetworkStatus> {
-        let (_, lines) = record::read(text, "daemon-network", 1).ok()?;
+        let (_, lines) = record::read(text, "daemon-network", 2).ok()?;
         let mut out = NetworkStatus::default();
         let mut seen = false;
         for line in &lines {
@@ -83,6 +87,7 @@ impl NetworkStatus {
                 "restart" => out.restart = Some(value.clone()),
                 "export" => out.policy.export = unlist(value),
                 "import" => out.policy.import = unlist(value),
+                "machines" => out.machines = unlist(value).unwrap_or_default(),
                 _ => return None,
             }
         }
@@ -185,11 +190,16 @@ mod tests {
             security: "on (crom security)".into(),
             restart: Some("off".into()),
             policy: Policy { export: Some(vec!["/odom".into(), "/scan".into()]), import: Some(vec![]) },
+            machines: vec!["icreate3".into(), "kobuki".into()],
         };
         assert_eq!(NetworkStatus::decode(&n.encode()), Some(n.clone()));
-        let plain = NetworkStatus { reached: false, restart: None, policy: Policy::default(), ..n };
+        let plain = NetworkStatus { reached: false, restart: None, policy: Policy::default(), machines: vec![], ..n };
         assert_eq!(NetworkStatus::decode(&plain.encode()), Some(plain));
         assert_eq!(NetworkStatus::decode("crom-daemon-network\t1\nat\tx\n"), None, "no router line");
         assert_eq!(NetworkStatus::decode("router reached\n"), None, "the old text");
+        // Version 1 had no machines; a version this one does not know is not read.
+        let one = NetworkStatus::decode("crom-daemon-network\t1\nrouter\t1\nat\tx\n").unwrap();
+        assert!(one.reached && one.machines.is_empty());
+        assert_eq!(NetworkStatus::decode("crom-daemon-network\t3\nrouter\t1\n"), None);
     }
 }

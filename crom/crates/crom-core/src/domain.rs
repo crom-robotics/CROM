@@ -191,6 +191,9 @@ impl Domain {
         trace_dir: "trace", Owner::Components, Class::Dir;
         /// Directory of the lifelines of the processes.
         lifelines_dir: crom_shm::names::LIFELINES, Owner::Store, Class::Dir;
+        /// Directory of the leases of the tools that look outside this machine (D-191): one
+        /// file `<pid>-<start>-<n>` each, while they look; the daemon stays while one lives.
+        observers_dir: "observers", Owner::Tools, Class::Dir;
 
         // What the daemon keeps and says.
         /// The mailbox where programs ask the daemon of the domain (what is on other machines).
@@ -201,9 +204,6 @@ impl Domain {
         daemon_log: ".cromd.log", Owner::Daemon, Class::Journal;
         /// Where the daemon of the domain says which clock it keeps, and why.
         daemon_clock: ".cromd.clock", Owner::Daemon, Class::State;
-        /// Touched by the tools of `crom` each time they look outside this machine: a daemon
-        /// they started stays while they are used, as it stays while there are components.
-        observed_mark: ".cromd.observed", Owner::Tools, Class::State;
         /// Where the daemon of the domain says whether it reaches the router, and with which
         /// security.
         daemon_network: ".cromd.network", Owner::Daemon, Class::State;
@@ -285,6 +285,7 @@ impl Domain {
         private_dir(&self.status_dir())?;
         private_dir(&self.control_dir())?;
         private_dir(&self.lifelines_dir())?;
+        private_dir(&self.observers_dir())?;
         private_dir(&self.trace_dir())
     }
 }

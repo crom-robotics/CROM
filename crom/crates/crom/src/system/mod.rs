@@ -144,6 +144,8 @@ pub fn answer(domain: &Domain, what: &str, argument: Option<&str>) -> Result<Str
     if ASKING.contains(&what) {
         return Err(format!("'{what}' asks the component: through a Manager (system_view), not alone"));
     }
+    // Looking outside keeps the daemon while it looks (D-191).
+    let _observing = looks_outside(what).then(|| crate::daemon::Observing::looking(domain));
     let given = argument.unwrap_or_default();
     let back =
         |default: Option<std::time::Duration>| argument.map(|a| since(what, a)).transpose().map(|t| t.or(default));
@@ -212,10 +214,32 @@ pub fn answer_asking<S: crate::types::Source>(
     Ok(shape::say(&shape::PARAM_DESCRIBE, &answers::param_describe(&node, &names, &described, &values)))
 }
 
-/// `crom top --json`: what changed in `domain` between two looks.
+/// Whether the answer to `what` looks outside this machine, through its daemon: then the
+/// daemon is started if there is none, and kept while it is asked (D-191).
+#[must_use]
+pub fn looks_outside(what: &str) -> bool {
+    matches!(
+        what,
+        "ps" | "graph"
+            | "remap"
+            | "topic list"
+            | "topic info"
+            | "node list"
+            | "service list"
+            | "action list"
+            | "clock"
+            | "lifecycle list"
+            | "lifecycle get"
+            | "mode"
+    )
+}
+
+/// `crom top --json`: what changed in `domain` between two looks. It looks outside while it
+/// lives: the daemon of the domain stays (D-191).
 #[derive(Debug)]
 pub struct Watch {
     domain: Domain,
+    _observing: crate::daemon::Observing,
     before: View,
     // The readings of the look before, for `usage` (D-154).
     used: Vec<usage::Reading>,
@@ -228,9 +252,10 @@ pub struct Watch {
 impl Watch {
     /// Takes the first picture of `domain`.
     pub fn new(domain: &Domain) -> Result<Watch, String> {
+        let observing = crate::daemon::Observing::looking(domain);
         let mut pictures = crate::picture::Reader::new(domain);
         let before = View::read_all(domain, &mut pictures)?;
-        Ok(Watch { domain: domain.clone(), before, used: Vec::new(), reader: None, pictures })
+        Ok(Watch { domain: domain.clone(), _observing: observing, before, used: Vec::new(), reader: None, pictures })
     }
 
     /// What changed since the last look (or since [`Watch::new`]), as `crom top --json`

@@ -87,6 +87,134 @@ pub fn ensure_running(domain: &Domain) -> bool {
     start(domain).is_ok()
 }
 
+/// A tool that looks outside this machine, while it looks (D-191): `crom ps`, `crom graph`,
+/// Crom Manager, through [`crate::system::answer`] and [`crate::system::Watch`]. It keeps
+/// the daemon of the domain: a daemon started on demand stays while a lease lives, and leaves
+/// a while after the last (`CROM_IDLE_EXIT`, 30 s). [`Observing::start`] also starts one. The lease is a file named after this process and its start
+/// (`<pid>-<start>-<n>`): one whose process is gone, even killed, keeps nothing, and the
+/// sweep takes it away. Nothing is renewed while it lives: no timer, no polling.
+#[derive(Debug)]
+pub struct Observing {
+    domain: Domain,
+    lease: Option<PathBuf>,
+    started: bool,
+}
+
+impl Observing {
+    /// Looks outside `domain`, keeping the daemon that serves it, if one does. If the lease
+    /// cannot be written, the domain is looked at all the same: the daemon then counts from
+    /// when it was last used.
+    pub fn keep(domain: &Domain) -> Observing {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let _ = domain.ensure_private();
+        let me = crom_shm::Identity::me();
+        let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = domain.observers_dir().join(format!("{}-{}-{n}", me.pid, me.start));
+        let lease = std::fs::write(&path, b"").ok().map(|()| path);
+        Observing { domain: domain.clone(), lease, started: false }
+    }
+
+    /// [`Observing::keep`], and starts the daemon if none serves the domain, as a component
+    /// does (`CROM_AUTOSTART=0` says no): what the `crom` commands that look outside do.
+    pub fn start(domain: &Domain) -> Observing {
+        let mut observing = Observing::keep(domain);
+        observing.started = ensure_running(domain);
+        observing
+    }
+
+    /// As a component does: [`Observing::start`] for the domain the environment names (a
+    /// tool watching the system of the user, Crom Manager), [`Observing::keep`] for one
+    /// given explicitly (a domain of its own, a test).
+    pub fn looking(domain: &Domain) -> Observing {
+        if named_by_environment(domain) {
+            Observing::start(domain)
+        } else {
+            Observing::keep(domain)
+        }
+    }
+
+    /// Whether it started the daemon.
+    #[must_use]
+    pub fn started(&self) -> bool {
+        self.started
+    }
+
+    /// A daemon it started is ready once it says whether it reaches the router and, if it
+    /// does, a moment later (what is outside arrives right after): waited for at most
+    /// `within`. One that was there already is not waited for.
+    pub fn wait_ready(&self, within: Duration) {
+        if !self.started {
+            return;
+        }
+        let end = Instant::now() + within;
+        while Instant::now() < end {
+            if crate::daemon_state::NetworkStatus::read(&self.domain).is_some_and(|n| n.reached) {
+                std::thread::sleep(Duration::from_millis(700).min(end.saturating_duration_since(Instant::now())));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Observing {
+    fn drop(&mut self) {
+        if let Some(lease) = &self.lease {
+            let _ = std::fs::remove_file(lease);
+        }
+    }
+}
+
+/// Whether `domain` is the one the environment names (`ROS_DOMAIN_ID`, `CROM_SHM_DIR`): the
+/// user's, for which a daemon is started on demand.
+#[must_use]
+pub fn named_by_environment(domain: &Domain) -> bool {
+    Domain::from_env().is_ok_and(|named| named == *domain)
+}
+
+/// Whether a tool looks outside `domain` now, or began or ended looking less than `within`
+/// ago: a command shorter than the daemon's look is still seen, and the daemon stays a while
+/// after the last (D-191). Making or taking away a lease changes the time of the directory.
+pub fn looked_within(domain: &Domain, within: Duration) -> bool {
+    !observers(domain).is_empty()
+        || std::fs::metadata(domain.observers_dir())
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|ago| ago < within)
+}
+
+/// The processes of the tools that look outside `domain` now, by their live leases.
+pub fn observers(domain: &Domain) -> std::collections::BTreeSet<u32> {
+    let Ok(entries) = std::fs::read_dir(domain.observers_dir()) else { return std::collections::BTreeSet::new() };
+    entries
+        .flatten()
+        .filter_map(|e| lease_of(&e.file_name().to_string_lossy()))
+        .filter(|p| p.alive())
+        .map(|p| p.pid)
+        .collect()
+}
+
+/// Takes away the leases of processes that are gone (the sweep of the domain); how many.
+pub fn sweep_observers(domain: &Domain) -> usize {
+    let Ok(entries) = std::fs::read_dir(domain.observers_dir()) else { return 0 };
+    entries
+        .flatten()
+        // A name that is not a lease is nobody's either.
+        .filter(|e| !lease_of(&e.file_name().to_string_lossy()).is_some_and(|p| p.alive()))
+        .filter(|e| std::fs::remove_file(e.path()).is_ok())
+        .count()
+}
+
+// The process of a lease, from its name `<pid>-<start>-<n>`.
+fn lease_of(name: &str) -> Option<crom_shm::Identity> {
+    let mut parts = name.split('-');
+    let pid = parts.next()?.parse().ok()?;
+    let start = parts.next()?.parse().ok()?;
+    parts.next()?.parse::<u64>().ok()?;
+    parts.next().is_none().then_some(crom_shm::Identity { pid, start })
+}
+
 /// Starts the daemon of `domain` as a component would, whatever `CROM_AUTOSTART` says: it
 /// leaves by itself once the domain has had no component for a while. It does not look
 /// whether one runs: a second one leaves at once.

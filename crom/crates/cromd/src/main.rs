@@ -17,14 +17,16 @@
 //! Started by hand or by a service manager, it runs until killed, and takes the domain
 //! from a daemon started on demand that came first (it asks it to leave). Started by a
 //! component that found none (`--autostarted`), it waits for the router if it is not
-//! there yet, and leaves by itself once the domain has had no component, and the tools of
-//! `crom` have not looked through it, for a while.
+//! there yet, and leaves by itself once, for a while, the domain has had no component, no
+//! tool has looked through it (a lease of `crom` or Crom Manager) and no daemon of another
+//! machine of the domain is there (D-191).
 //!
 //! Environment: `ROS_DOMAIN_ID` (default 0), `CROM_SHM_DIR` (default
 //! `/dev/shm/crom-<uid>-<domain>`), `CROM_ZENOH_ROUTER` (default `tcp/localhost:7447`,
 //! where `rmw_zenohd` listens), `CROM_STATS_PERIOD` (seconds between counter reports on
-//! stderr; off by default), `CROM_IDLE_EXIT` (seconds without components after which an
-//! autostarted daemon leaves; 30 by default), `ZENOH_SESSION_CONFIG_URI` (the Zenoh
+//! stderr; off by default), `CROM_IDLE_EXIT` (seconds without components, tools that look
+//! outside or daemons of other machines after which an autostarted daemon leaves; 30 by
+//! default), `ZENOH_SESSION_CONFIG_URI` (the Zenoh
 //! configuration to start from, as ROS 2 nodes do; by default the one of `crom security
 //! enable` while security is on, CROM's own otherwise).
 
@@ -381,10 +383,10 @@ fn main() {
             last_stats = Instant::now();
         }
         if autostarted {
-            if in_use(&domain, idle_limit) {
+            if in_use(&domain, idle_limit) || gateway.others_live() {
                 idle_since = Instant::now();
             } else if idle_since.elapsed() >= idle_limit {
-                eprintln!("cromd: no components for {idle_limit:?}: leaving");
+                eprintln!("cromd: no components, tools or other daemons for {idle_limit:?}: leaving");
                 // Dropping the gateway withdraws everything and releases the domain.
                 drop(gateway);
                 return;

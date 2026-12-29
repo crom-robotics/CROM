@@ -12851,11 +12851,9 @@ machine was drawn. Six points make it up.
 
 **1. Commands start and keep the daemon.** Every command that looks outside (`ps`, `top`,
 `graph`, `why`, `topic`, `node`, `service`, `action`, `param`, `lifecycle`, `remap`) starts
-`cromd` if it is missing and leaves a *use mark* in the domain (`Domain::observed_mark()`,
-file `.cromd.observed`). The daemon counts the mark as activity and leaves 30 s after the last
-use, not after the last component. A guard renews the mark when the command ends, also on
-error. The first command waits, with a limit, for the daemon to reach the router, and says so
-if it does not.
+`cromd` if it is missing and keeps it while it looks, with a lease (D-191, 19.20): the daemon
+leaves 30 s after the last use, not after the last component. The first command waits, with a
+limit, for the daemon to reach the router, and says so if it does not.
 
 **2. Finding the router without being told.** The order is: `CROM_ZENOH_ROUTER` if given; else
 this machine's router if something listens on port 7447; else the last router noted for the
@@ -13443,6 +13441,49 @@ always for a directory that cannot be looked at.
 file that is no record.
 
 **Status.** Done for 1.0.
+
+### 19.20 Who keeps a daemon started on demand (D-191)
+
+**Status.** Implemented (fmrico 2026-12-29).
+
+**The problem.** Watching the iCreate 3 from a laptop, Crom Manager and `crom graph` went
+empty every half minute or so. The laptop has no component, so its `cromd`, started on demand,
+left once its idle time (30 s) passed. Two reasons: the use mark of D-95 (`.cromd.observed`)
+was touched only when a command began and ended, so a long `crom graph` aged it, and Crom
+Manager, which looks through the core (`crom::system`, over the C interface), never touched
+it, because the mark lived in `crom-cli`. Something then started the daemon again, and the
+console came back for a while.
+
+**Decision.**
+
+1. **A lease, in the core.** `crom::daemon::Observing` is a tool looking outside, for as long
+   as it is kept. `Observing::keep` writes a lease in the domain,
+   `observers/<pid>-<start>-<n>`, which it takes away when it goes; `Observing::start` also
+   starts the daemon if there is none (`CROM_AUTOSTART=0` says no), as the `crom` commands do. Nothing is renewed while it lives: no timer, no polling. A lease whose process is
+   gone, even killed, keeps nothing (its identity is checked, D-118), and the sweep takes it
+   away. `crom::system::Watch` holds one while it lives, and `crom::system::answer` holds one
+   while it answers a question that looks outside (`system::looks_outside`). So Crom Manager,
+   `crom graph`, `crom top` and every binding keep the daemon while they look, with nothing
+   new to call. They start it as a component does (`Observing::looking`): only for the domain
+   the environment names, the user's (Crom Manager); never for a domain given explicitly (a
+   domain of its own, a test), which they only keep. `crom-cli` keeps one for the length of each command that looks outside. The
+   use mark is gone.
+2. **A while after the last.** The daemon counts a live lease, or a lease made or taken away
+   less than `CROM_IDLE_EXIT` ago, as use: making or taking away a lease changes the time of
+   the directory, so a command shorter than the daemon's look is seen, and the daemon stays a
+   while after the last one (`crom::daemon::looked_within`).
+3. **Another machine at work.** A daemon started on demand also stays while it hears the
+   daemon of another machine of the domain (its liveliness token, `Gateway::others_live`): that
+   machine is at work, and this daemon is the way to it. Its network status says which ones
+   it hears (`machines`, version 2 of `.cromd.network`), and `crom daemon` shows them.
+
+**Tests.** A lease lives while kept, each is its own, and one whose process is gone keeps
+nothing and is swept. A `Watch` holds one while it lives, and an answer while it is made. A
+short look is seen for the idle time after it. With the real `cromd` (`autostart.rs`): a tool
+process keeps the daemon while it looks and the daemon leaves after it; a tool killed with
+SIGKILL keeps nothing; the daemon of another machine keeps it, and once it goes the daemon
+leaves. The tests wait for facts (the daemon says it hears the other machine), never for a
+time. Each one passed 10 times under a load of twice the processors.
 
 ## 20. Deployment
 
@@ -16470,3 +16511,4 @@ When you add a decision, add its row.
 | D-188 | 5.21 A writer of a domain file waits in the kernel | 5.12, 16.8, 8.36, SR-20 |
 | D-189 | 8.11 The process says things on /rosout | 8.11, 9.3, 13.11, D-124, D-179, D-186 |
 | D-190 | 16.23 Deterministic tests: the engine on virtual time | 16.18, 8.13, 16.3, D-29, D-118 |
+| D-191 | 19.20 Who keeps a daemon started on demand | 19.12, 19.15, D-95, D-118, D-149 |

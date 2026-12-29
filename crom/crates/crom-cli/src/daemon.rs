@@ -72,11 +72,9 @@ fn live_components(domain: &Domain) -> usize {
 fn describe(d: &Running) -> String {
     match (&d.unit, d.autostarted) {
         (Some(unit), _) => format!("run by systemd ({unit}), which starts it again if it ends"),
-        (None, true) => {
-            "started on demand: it leaves once the domain has had no component, and the crom tools have not \
-             looked through it, for a while"
-                .into()
-        }
+        (None, true) => "started on demand: it leaves once, for a while, the domain has had no component, no tool has \
+             looked through it (crom, Crom Manager) and no daemon of another machine is there"
+            .into(),
         (None, false) => "started by hand: it runs until it is stopped".into(),
     }
 }
@@ -96,6 +94,9 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
             if let Some(n) = DaemonNetwork::read(domain) {
                 let reach = if n.reached { "reaches" } else { "does not reach" };
                 let _ = writeln!(out, "  {reach} the router ({}), security {}", n.at, n.security);
+                if !n.machines.is_empty() {
+                    let _ = writeln!(out, "  hears the daemons of {}", n.machines.join(", "));
+                }
                 if let Some(r) = n.restart {
                     let _ = writeln!(out, "  ! security is now {r}: crom daemon restart takes it");
                 }
