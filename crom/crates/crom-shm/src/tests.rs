@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
 use crate::layout::*;
-use crate::proc::{encode_name, parse_stat, Paths};
+use crate::proc::{encode_name, group_of, parse_stat, Paths};
 use crate::protocol::{idx_of, pack, pick_free, pin, publish, seq_of, unpin, AtomicU64, MAX_SEQ, NO_HAZARD};
 use crate::registry::Registry;
 use crate::{reclaim_dead_readers, remove_orphan_hazards, remove_stale, Error, Reader, Writer, WriterConfig};
@@ -388,6 +388,11 @@ fn proc_stat_parsing() {
     assert_eq!(parse_stat(&with("cat", "R", 0x0040_4100 + 8)), Some(4242), "other flags say nothing");
     assert_eq!(parse_stat("123 (cat) R 1 2 3 4 5 x 7 8 9 10 11 12 13 14 15 16 17 18 4242"), None, "flags unreadable");
     assert_eq!(parse_stat("123 (cat) R 1 2"), None, "short line");
+    // Its group, read the same way: only while it runs.
+    assert_eq!(group_of(&line("a b) c (d", "S")), Some(2));
+    assert_eq!(group_of(&line("cat", "Z")), None, "a zombie is no member");
+    assert_eq!(group_of(&with("cat", "R", 0x4)), None, "nor one exiting");
+    assert_eq!(group_of("123 (cat) R 1 y 3 4 5 0 7 8 9 10 11 12 13 14 15 16 17 18 4242"), None, "group unreadable");
     assert_eq!(parse_stat("garbage"), None);
     assert_eq!(parse_stat(""), None);
     let own = crate::proc::own_pid();

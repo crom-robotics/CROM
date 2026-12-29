@@ -155,11 +155,8 @@ pub fn group_gone(pgid: u32) -> bool {
         let name = entry.file_name();
         let Some(pid) = name.to_str().filter(|n| n.bytes().all(|b| b.is_ascii_digit())) else { continue };
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
-        // After the name in parentheses (which may hold anything): state, parent, group.
-        let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
-        let mut fields = rest.split_whitespace();
-        let (state, _, group) = (fields.next(), fields.next(), fields.next());
-        if group.and_then(|g| g.parse::<u32>().ok()) == Some(pgid) && state != Some("Z") {
+        // A member that runs: a zombie or one exiting is gone (D-118: one way to say it).
+        if crate::proc::group_of(&stat) == Some(pgid) {
             return false;
         }
     }

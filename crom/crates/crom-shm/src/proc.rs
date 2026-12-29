@@ -61,6 +61,16 @@ const PF_EXITING: u32 = 0x4;
 /// Extracts the start time from a `/proc/<pid>/stat` line; a process that is exiting, or a
 /// zombie, counts as gone.
 pub(crate) fn parse_stat(stat: &str) -> Option<u64> {
+    running(stat).map(|(_, start)| start)
+}
+
+/// The process group of a `/proc/<pid>/stat` line, while the process runs (as [`parse_stat`]).
+pub(crate) fn group_of(stat: &str) -> Option<u32> {
+    running(stat).map(|(group, _)| group)
+}
+
+// The group and the start time of a process that runs: `None` for a zombie or one exiting.
+fn running(stat: &str) -> Option<(u32, u64)> {
     // The command name may contain spaces and parentheses: skip to the last ')'.
     let rest = &stat[stat.rfind(')')? + 1..];
     let mut fields = rest.split_ascii_whitespace();
@@ -68,14 +78,16 @@ pub(crate) fn parse_stat(stat: &str) -> Option<u64> {
     if state == "Z" || state == "X" || state == "x" {
         return None;
     }
+    // pgrp is field 5, after ppid.
+    let group: u32 = fields.nth(1)?.parse().ok()?;
     // flags is field 9: exiting, its memory and descriptors are being torn down (its
     // /proc/<pid>/fd says "permission denied" then) and it is not a zombie yet.
-    let flags: u32 = fields.nth(5)?.parse().ok()?;
+    let flags: u32 = fields.nth(3)?.parse().ok()?;
     if flags & PF_EXITING != 0 {
         return None;
     }
     // starttime is field 22.
-    fields.nth(12)?.parse().ok()
+    Some((group, fields.nth(12)?.parse().ok()?))
 }
 
 /// Pid of this process.
