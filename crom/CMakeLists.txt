@@ -133,6 +133,16 @@ install(DIRECTORY crates DESTINATION share/${PROJECT_NAME}/cargo PATTERN "tests"
 install(DIRECTORY vendor DESTINATION share/${PROJECT_NAME}/cargo)
 
 if(BUILD_TESTING)
+  # The tests are compiled with the build, as CMake builds a package's tests: the test step only
+  # runs them (compiling them there took most of its 900 s on a machine of the CI).
+  add_custom_target(crom_cargo_tests ALL
+    COMMAND ${CROM_CARGO_ENV} ${CARGO_EXECUTABLE} test --quiet --no-run --release --workspace --exclude crom-stress
+      ${CROM_CARGO_ARGS} --target-dir ${CROM_CARGO_TARGET_DIR}
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    COMMENT "cargo test --no-run (CROM workspace)"
+    VERBATIM
+  )
+  add_dependencies(crom_cargo_tests crom_cargo_build)
   find_package(ament_cmake_test REQUIRED)
   ament_add_test(crom_cargo_test
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
