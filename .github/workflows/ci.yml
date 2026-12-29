@@ -304,9 +304,10 @@ jobs:
       - name: Measure
         working-directory: crom
         run: |
-          cargo llvm-cov --no-fail-fast --workspace --lcov --output-path lcov.info
+          # Every test runs, the stress bench's included; what is counted is CROM, not its bench.
+          cargo llvm-cov --no-fail-fast --workspace --ignore-filename-regex 'crates/crom-stress/' --lcov --output-path lcov.info
           # What is covered, by file and in all; less than 90 % of the lines fails (Aud-21, §18.1).
-          cargo llvm-cov report --summary-only --fail-under-lines 90
+          cargo llvm-cov report --summary-only --ignore-filename-regex 'crates/crom-stress/' --fail-under-lines 90
       - name: Upload to Codecov
         uses: codecov/codecov-action@v5
         with:

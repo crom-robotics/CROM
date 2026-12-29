@@ -11006,6 +11006,9 @@ A test that cannot fail (one that would pass with the feature removed) does not 
 
 **Coverage (Aud-21).** Line coverage is measured with `cargo llvm-cov` in the `coverage`
 job, which **fails under 90 % of lines** (`--fail-under-lines 90`) and prints its summary.
+Every test of the workspace runs, the stress bench's included (they drive CROM too); the lines
+counted are CROM's, not those of its bench (`crates/crom-stress`, a tool that tests it, as
+`crom_bench` is: most of its scenarios need `stress-ng` and real time the CI does not have).
 Under `cfg(coverage)` a child process ends with `exit` instead of `_exit`, so that the code
 children run is counted. The safety core has its own, stricter measure: every branch and
 condition covered or excused one by one (22.14).
