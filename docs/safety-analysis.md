@@ -376,6 +376,7 @@ tests, or an assumption of use that the integrator must make true.
 | CE-144 | `crom/crates/crom/src/run.rs` | `} else if waited > 0 && waited >= away / 2 {` | true | system: A cycle kept from its processor by a thread of more priority: only where real time is permitted (the CI), as reactions.rs::a_real_time_cycle_kept_from_its_processor_says_it_waited_for_it checks. |  |
 | CE-160 | `crom/crates/crom/src/io.rs` | `if required \|\| !self.warned.contains(writer) {` | false | defensive: A writer said without help is known to the input from then on; it is forgotten only once it leaves the listing, which takes it out of the said ones too, and a writer id never comes back. |  |
 | CE-161 | `crom/crates/crom/src/io.rs` | `if wait_free && crate::describe::requested() {` | true | outside: Taken when a program runs with --crom-describe: the program the test runs, not the test. | `crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs` |
+| CE-162 | `crom/crates/crom-shm/src/sys.rs` | `while !set_lock(file, libc::F_OFD_SETLKW)? {}` | true | system: The wait for the lock is interrupted only by a signal with a handler installed without SA_RESTART during the wait; CROM installs none such (D-188). | `crom/crates/crom-shm/tests/lock.rs::acquire_waits_until_the_holder_lets_go` |
 
 ## Tools
 
