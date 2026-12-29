@@ -80,7 +80,7 @@ machines:
     platform: linux-64
     processes:
       metronome:
-        run: ros2 run crom_examples metronome 3600
+        run: ros2 run crom_examples rt_metronome 3600
       talker:
         run: ros2 run crom_examples talker
       listener:
