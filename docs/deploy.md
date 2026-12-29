@@ -45,7 +45,7 @@ domain: 0                   # ROS_DOMAIN_ID of every process
 leader: /system_node        # the release is good when it is Active...
 start_timeout: 90           # ...within this many seconds (60 by default)
 environment: robot          # the pixi environment packed for the robot (default: default)
-build: [easynav_system]     # built with what they need; everything by default
+build: [easynav_system, easynav_costmap_localizer, easynav_costmap_planner, easynav_mpc_controller]  # with what they need; all by default
 build_on: here              # here (the default) or robot: see below
 security: off               # on: mutual TLS for the router, ROS 2 nodes and cromd (below)
 machines:
@@ -69,11 +69,11 @@ machines:
       router:
         run: ros2 run rmw_zenoh_cpp rmw_zenohd
       driver:
-        run: kobuki_ros_node --ros-args --params-file config/kobuki.yaml
+        run: ros2 launch kobuki_node kobuki_node-launch.py
         after: router
         nice: -5
       easynav:
-        run: system_main --ros-args --params-file config/easynav.params.yaml
+        run: ros2 run easynav_system system_main --ros-args --params-file config/easynav.params.yaml
         after: [driver]
         realtime: 50        # SCHED_FIFO priority (1-99); or nice (-20..19), not both
         cpus: [2, 3]        # the CPUs it may run on

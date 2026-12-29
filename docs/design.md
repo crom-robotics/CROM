@@ -5314,7 +5314,7 @@ domain: 0                   # ROS_DOMAIN_ID of every process (0..232)
 leader: /system_node        # the release is good when this component is Active...
 start_timeout: 90           # ...within this many seconds (default 60; 1..3600)
 environment: robot          # pixi environment packed for the robot (default: default)
-build: [easynav_system]     # packages to build, with what they need (default: all)
+build: [easynav_system, easynav_costmap_localizer, easynav_costmap_planner, easynav_mpc_controller]  # with what they need (default: all)
 build_on: here              # here (default) or robot
 security: off               # on: mutual TLS for router, ROS 2 nodes and cromd
 closed: false               # true: only what crom check verified may run
@@ -5339,10 +5339,10 @@ machines:
       nice: -10
     processes:
       driver:
-        run: kobuki_ros_node --ros-args --params-file config/kobuki.yaml
+        run: ros2 launch kobuki_node kobuki_node-launch.py
         describe: no
       easynav:
-        run: system_main --ros-args --params-file config/easynav.params.yaml
+        run: ros2 run easynav_system system_main --ros-args --params-file config/easynav.params.yaml
         after: [driver]
         realtime: 50
         cpus: [2, 3]
