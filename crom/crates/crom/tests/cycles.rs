@@ -737,3 +737,21 @@ fn no_period_is_skipped_after_the_last_cycle() {
     let whole = report.whole;
     assert_eq!((whole.stop, whole.steps, whole.skipped), (Stop::Step, 3, before.load(Ordering::SeqCst)), "{whole:?}");
 }
+
+// A step that asks to stop and fails ends the run with its error, not as a stop it asked for.
+#[test]
+fn a_step_that_asks_to_stop_and_fails_returns_its_error() {
+    let t = TestDomain::new();
+    let mut alone = t.component("alone");
+    let result = alone.run(every(1), (), |ctx, ()| {
+        if ctx.number() == 3 {
+            ctx.stop();
+            return Err(Error::Argument("stopped and failed".into()));
+        }
+        Ok(())
+    });
+    match result {
+        Err(Error::Argument(text)) => assert_eq!(text, "stopped and failed"),
+        other => panic!("{other:?}"),
+    }
+}

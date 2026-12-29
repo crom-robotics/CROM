@@ -202,6 +202,31 @@ fn what_cannot_run_is_refused_before_anything_starts() {
     assert!(c.activity("twice", every(1)).is_ok());
 }
 
+// An activity whose step asks to stop and fails ends the run with its error, not as a stop.
+#[test]
+fn an_activity_that_asks_to_stop_and_fails_returns_its_error() {
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    // Two, so that one runs in a thread of its own and one in the calling thread.
+    let activities = ["first", "second"].map(|name| {
+        let mut activity = c.activity(name, every(1)).unwrap();
+        activity
+            .step((), |ctx, _| {
+                if ctx.number() == 3 {
+                    ctx.stop();
+                    return Err(Error::Argument("stopped and failed".into()));
+                }
+                Ok(())
+            })
+            .unwrap();
+        activity
+    });
+    match crom::run(&[&c], activities.into(), vec![]).map(|r| r.activities) {
+        Err(Error::Argument(text)) => assert_eq!(text, "stopped and failed"),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn the_first_error_of_an_activity_ends_the_run_and_is_returned() {
     let t = TestDomain::new();
