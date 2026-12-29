@@ -50,6 +50,10 @@ environment: robot
 # parameters name (CHECK: those of the playground: costmaps, MPC and recovery).
 build: [easynav_system, easynav_costmap_localizer, easynav_costmap_maps_manager, easynav_costmap_planner,
         easynav_mpc_controller, easynav_recovery]
+# What ROS 2 programs of the robot write (its driver, its lidar, RViz), outside what crom check
+# asks: CHECK the names of yours. And the topics with several writers on purpose.
+external: [/odom, /scan, /tf, /tf_static, /goal_pose, /initialpose, /maps_manager_node/costmap/incoming_map]
+multi: [/diagnostics]       # each node of EasyNav says its own
 machines:
   robot:
     ssh: {SSH}
@@ -89,6 +93,10 @@ start_timeout: 90
 environment: robot
 build: [easynav_system, easynav_costmap_localizer, easynav_costmap_maps_manager, easynav_costmap_planner,
         easynav_mpc_controller, easynav_recovery, crom_dds_bridge]
+# What ROS 2 programs of the robot write (its driver, its lidar, RViz), outside what crom check
+# asks: CHECK the names of yours. And the topics with several writers on purpose.
+external: [/odom, /scan, /tf, /tf_static, /goal_pose, /initialpose, /maps_manager_node/costmap/incoming_map]
+multi: [/diagnostics]       # each node of EasyNav says its own
 machines:
   robot:
     ssh: {SSH}

@@ -974,6 +974,8 @@ fn init_writes_the_description_and_the_environment_once() {
     let starts_easynav = |s: &crom_cli::deploy::system::System| {
         let easynav = s.machines[0].processes.iter().find(|p| p.name == "easynav").unwrap();
         assert!(easynav.run.starts_with("ros2 run easynav_system system_main "), "{}", easynav.run);
+        assert!(s.multi.iter().any(|m| m == "/diagnostics"), "{:?}", s.multi);
+        assert!(s.external.iter().any(|e| e == "/odom"), "{:?}", s.external);
         for plugin in
             ["easynav_costmap_localizer", "easynav_costmap_planner", "easynav_mpc_controller", "easynav_recovery"]
         {
