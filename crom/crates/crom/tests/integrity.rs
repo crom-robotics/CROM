@@ -424,13 +424,15 @@ fn a_slot_that_cannot_be_read_is_an_error_each_time_it_is_looked_at_again() {
     let t = TestDomain::new();
     let mut c = t.component("reader");
     let mut input = c.connect_in_bytes("/cut", NUM, Options::default()).unwrap();
-    // Where a writer of the topic would be, a file too short for a header.
-    let slot = crom_shm::slot_name("/cut", "97-0").unwrap();
+    // Where a writer of the topic would be, a file too short for a header, of a process that
+    // runs (this one): a slot of a process that is gone is stale, not an error.
+    let owner = format!("{}-97", std::process::id());
+    let slot = crom_shm::slot_name("/cut", &owner).unwrap();
     let raw = crom_shm::Writer::create(&t.dir, &slot, &[3; 32], crom_shm::WriterConfig::new(64, 4)).unwrap();
     let data = std::fs::read_dir(&t.dir)
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .find(|p| p.to_string_lossy().contains("97-0") && p.extension().is_some_and(|x| x == "data"))
+        .find(|p| p.to_string_lossy().contains(&owner) && p.extension().is_some_and(|x| x == "data"))
         .unwrap();
     drop(raw);
     std::fs::write(&data, [0u8; 8]).unwrap();
