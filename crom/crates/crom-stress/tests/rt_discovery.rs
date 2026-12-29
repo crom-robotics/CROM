@@ -126,8 +126,8 @@ fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
     })
     .unwrap();
     // 1 kHz in real time, 600 us of work: 400 us of slack.
-    let schedule =
-        Schedule::every(Duration::from_millis(1)).realtime(Realtime::Required).cpu(fast_cpu()).max_cycles(6000);
+    let cpu = fast_cpu();
+    let schedule = Schedule::every(Duration::from_millis(1)).realtime(Realtime::Required).cpu(cpu).max_cycles(6000);
     // How many times the step read another writer than before: each new one is read.
     let (mut last, mut switches) = (None, 0u32);
     let report = c
@@ -145,10 +145,12 @@ fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
             Ok(())
         })
         .unwrap();
+    let replaced = *writers.lock().unwrap();
+    // Late cycles: what the kernel alone allows there, in the same domain and churn (D-173, 16.18).
+    let kernel = (report.deadline_misses > 0).then(|| kernel_worst_us(cpu));
     drop(churn);
     let _ = crowd.stdin.as_mut().map(|s| writeln!(s, "exit"));
     end(crowd);
-    let replaced = *writers.lock().unwrap();
     eprintln!(
         "{} late cycles of {} (worst start {:?}), {replaced} writers replaced, {switches} read",
         report.deadline_misses, report.steps, report.max_late
@@ -156,9 +158,34 @@ fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
     // The last one may come too late to be read before the run ends.
     assert!(switches + 1 >= replaced, "{replaced} writers came and only {switches} were read");
     assert!(replaced >= 10, "the writers were replaced {replaced} times");
-    assert_eq!(
-        report.deadline_misses, 0,
-        "{} late cycles of {} (worst start {:?}) with {replaced} writers replaced",
+    let Some(kernel) = kernel else { return };
+    // Not CROM's to pass or fail when the kernel alone goes past the 400 us of slack.
+    let said = format!(
+        "{} late cycles of {} (worst start {:?}) with {replaced} writers replaced; cyclictest worst {kernel} us",
         report.deadline_misses, report.steps, report.max_late
     );
+    if kernel >= SLACK_US {
+        eprintln!("KERNEL-LIMITED, not judged: {said}");
+        return;
+    }
+    panic!("{said}");
+}
+
+// The slack of the cycle: 1 ms of period, 600 us of work.
+const SLACK_US: u64 = 400;
+
+// The worst latency cyclictest finds on `cpu` at the priority of a 1 kHz cycle, for 6 s.
+fn kernel_worst_us(cpu: usize) -> u64 {
+    let priority = crom::rt::priority_for(1_000_000).to_string();
+    let out = Command::new(exe())
+        .args(["kernel", &cpu.to_string(), &priority, "1000", "6"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("crom_stress kernel starts");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "no kernel baseline: {}{said}", String::from_utf8_lossy(&out.stderr));
+    said.split_whitespace()
+        .find_map(|w| w.strip_prefix("max_us="))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("no kernel baseline in {said:?}"))
 }
