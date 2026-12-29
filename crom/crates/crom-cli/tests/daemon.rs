@@ -19,7 +19,7 @@
 mod support;
 
 use crom::{Component, Domain};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
@@ -73,9 +73,9 @@ impl Drop for Test {
     }
 }
 
+// Whether it runs, as CROM tells it (D-118): a zombie, or one exiting, does not.
 fn alive(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
-        && !std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default().contains(") Z ")
+    crom_shm::pid_runs(pid)
 }
 
 #[test]

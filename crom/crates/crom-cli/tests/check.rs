@@ -844,9 +844,9 @@ fn answer(fqn: &str, topic: &str) -> String {
     )
 }
 
+// Whether it runs, as CROM tells it (D-118): a zombie, or one exiting, does not.
 fn alive(pid: u32) -> bool {
-    // A zombie is gone for our purposes.
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    crom_shm::pid_runs(pid)
 }
 
 #[test]
