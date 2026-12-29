@@ -46,7 +46,10 @@ domain: {DOMAIN}
 leader: /system_node        # EasyNav is up when its system node is Active
 start_timeout: 90
 environment: robot
-build: [easynav_system]     # what is built here for the robot, with what it needs
+# What is built here for the robot, with what it needs: EasyNav and the plugins its
+# parameters name (CHECK: those of the playground: costmaps, MPC and recovery).
+build: [easynav_system, easynav_costmap_localizer, easynav_costmap_maps_manager, easynav_costmap_planner,
+        easynav_mpc_controller, easynav_recovery]
 machines:
   robot:
     ssh: {SSH}
@@ -70,7 +73,7 @@ machines:
           RMW_IMPLEMENTATION: rmw_zenoh_cpp
       # CHECK: start from the parameters of the Kobuki playground of EasyNav.
       easynav:
-        run: system_main --ros-args --params-file config/easynav.params.yaml
+        run: ros2 run easynav_system system_main --ros-args --params-file config/easynav.params.yaml
         after: [base, lidar]
 ";
 
@@ -84,7 +87,8 @@ domain: {DOMAIN}            # CHECK: the domain of the base (its web panel says 
 leader: /system_node
 start_timeout: 90
 environment: robot
-build: [easynav_system, crom_dds_bridge]
+build: [easynav_system, easynav_costmap_localizer, easynav_costmap_maps_manager, easynav_costmap_planner,
+        easynav_mpc_controller, easynav_recovery, crom_dds_bridge]
 machines:
   robot:
     ssh: {SSH}
@@ -101,7 +105,7 @@ machines:
           RMW_IMPLEMENTATION: rmw_fastrtps_cpp
 {LIDAR}      # CHECK: start from the parameters of the iCreate playground of EasyNav.
       easynav:
-        run: system_main --ros-args --params-file config/easynav.params.yaml
+        run: ros2 run easynav_system system_main --ros-args --params-file config/easynav.params.yaml
         after: [base, lidar]
 ";
 

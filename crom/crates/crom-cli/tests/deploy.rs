@@ -970,6 +970,17 @@ fn init_writes_the_description_and_the_environment_once() {
     assert!(said.contains("wrote") && said.contains("ROS 2 jazzy") && said.contains("pixi lock"), "{said}");
     let s = deploy::load(&dir.join("crom.system.yaml")).unwrap();
     assert_eq!(s.name, "home_nav");
+    // EasyNav starts as a package's program (not in the PATH), with the plugins it loads built.
+    let starts_easynav = |s: &crom_cli::deploy::system::System| {
+        let easynav = s.machines[0].processes.iter().find(|p| p.name == "easynav").unwrap();
+        assert!(easynav.run.starts_with("ros2 run easynav_system system_main "), "{}", easynav.run);
+        for plugin in
+            ["easynav_costmap_localizer", "easynav_costmap_planner", "easynav_mpc_controller", "easynav_recovery"]
+        {
+            assert!(s.build.iter().any(|b| b == plugin), "{plugin} not built: {:?}", s.build);
+        }
+    };
+    starts_easynav(&s);
     let manifest = std::fs::read_to_string(dir.join("pixi.toml")).unwrap();
     for part in [
         "robostack-jazzy",
@@ -980,6 +991,10 @@ fn init_writes_the_description_and_the_environment_once() {
     ] {
         assert!(manifest.contains(part), "no {part} in\n{manifest}");
     }
+    let create3 = dir.join("create3");
+    std::fs::create_dir_all(&create3).unwrap();
+    init::init(&create3, "icreate3", "ir@pi", None, None, "jazzy", false).unwrap();
+    starts_easynav(&deploy::load(&create3.join("crom.system.yaml")).unwrap());
     // A description that is there is kept, unless told; a pixi.toml that is there, always.
     assert!(init::init(&dir, "custom", "ir@robot", None, None, "jazzy", false).unwrap_err().contains("--force"));
     std::fs::write(dir.join("pixi.toml"), "mine").unwrap();
