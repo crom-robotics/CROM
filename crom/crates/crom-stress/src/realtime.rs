@@ -1153,6 +1153,54 @@ fn parse_cyclictest(out: &str) -> Option<Kernel> {
     Some(Kernel { samples, max_us: max, avg_us: avg, p99_us, p999_us, overflows })
 }
 
+// cyclictest on `cpu` (any if none) at `priority` (0: ordinary scheduling) every `period_us`, one histogram.
+fn cyclictest_command(tool: &Path, cpu: Option<usize>, priority: i32, period_us: u64, seconds: u64) -> Command {
+    let mut c = Command::new(tool);
+    c.args(["-m", "-q", "-t", "1", "-h", "4000", "-p", &priority.to_string(), "-i", &period_us.to_string()])
+        .args(["-D", &seconds.to_string()]);
+    if let Some(cpu) = cpu {
+        c.args(["-a", &cpu.to_string()]);
+    }
+    c
+}
+
+/// `crom_stress kernel <cpu> <priority> <period_us> <seconds>`: what the kernel alone allows there
+/// (cyclictest), said as `max_us=N p99_us=N samples=N`, for a test to judge a real-time cycle by.
+pub fn kernel(args: &[String]) -> i32 {
+    let arg = |i: usize| args.get(i).and_then(|a| a.parse::<u64>().ok());
+    let (Some(cpu), Some(priority), Some(period_us), Some(seconds), 4) = (arg(0), arg(1), arg(2), arg(3), args.len())
+    else {
+        eprintln!("crom_stress kernel: <cpu> <priority> <period_us> <seconds>");
+        return 2;
+    };
+    let Some(tool) = find_tool("cyclictest") else {
+        eprintln!("crom_stress kernel: cyclictest not found (package rt-tests)");
+        return 2;
+    };
+    let mut c = cyclictest_command(&tool, Some(cpu as usize), priority as i32, period_us, seconds);
+    let out = match c.stdin(Stdio::null()).stderr(Stdio::inherit()).output() {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            eprintln!("crom_stress kernel: cyclictest failed ({})", o.status);
+            return 3;
+        }
+        Err(e) => {
+            eprintln!("crom_stress kernel: cannot start cyclictest: {e}");
+            return 3;
+        }
+    };
+    match parse_cyclictest(&String::from_utf8_lossy(&out.stdout)) {
+        Some(k) => {
+            println!("max_us={} p99_us={} samples={}", k.max_us, k.p99_us, k.samples);
+            0
+        }
+        None => {
+            eprintln!("crom_stress kernel: cyclictest said nothing readable");
+            3
+        }
+    }
+}
+
 /// cyclictest started, its output kept: ended and read with [`Cyclictest::finish`].
 struct Cyclictest {
     child: Child,
@@ -1174,12 +1222,7 @@ impl Cyclictest {
         let out = scn.dir.join(format!("cyclictest-{tag}.txt"));
         let file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
         let err = std::fs::File::create(scn.dir.join(format!("cyclictest-{tag}.err"))).map_err(|e| e.to_string())?;
-        let mut c = Command::new(tool);
-        c.args(["-m", "-q", "-t", "1", "-h", "4000", "-p", &priority.to_string(), "-i", &period_us.to_string()])
-            .args(["-D", &seconds.to_string()]);
-        if let Some(cpu) = cpu {
-            c.args(["-a", &cpu.to_string()]);
-        }
+        let mut c = cyclictest_command(tool, cpu, priority, period_us, seconds);
         c.stdin(Stdio::null()).stdout(file).stderr(err).process_group(0);
         let child = c.spawn().map_err(|e| format!("cannot start cyclictest: {e}"))?;
         Ok(Cyclictest { child, out, seconds })
