@@ -10,6 +10,11 @@
   <a href="https://github.com/crom-robotics/CROM/actions/workflows/rolling.yml"><img src="https://github.com/crom-robotics/CROM/actions/workflows/rolling.yml/badge.svg?branch=main" alt="Rolling"></a>
   <a href="https://github.com/crom-robotics/CROM/actions/workflows/lyrical.yml"><img src="https://github.com/crom-robotics/CROM/actions/workflows/lyrical.yml/badge.svg?branch=main" alt="Lyrical"></a>
   <a href="https://github.com/crom-robotics/CROM/actions/workflows/jazzy.yml"><img src="https://github.com/crom-robotics/CROM/actions/workflows/jazzy.yml/badge.svg?branch=main" alt="Jazzy"></a>
+</p>
+
+<hr>
+
+<p align="center">
   <a href="https://codecov.io/gh/crom-robotics/CROM"><img src="https://codecov.io/gh/crom-robotics/CROM/branch/main/graph/badge.svg" alt="Coverage"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/status-early%20development-orange.svg" alt="Status: early development">
