@@ -1617,6 +1617,27 @@ Both answered below.
   cycles, 0 busy reads, the longest read of either 8 us. A busy read is forced in the tests of
   `crom` with one try (`Reader::bound_reads_for_tests`, never more than the bound).
 
+### 5.21 A writer of a domain file waits in the kernel (D-188)
+
+**Status.** Implemented and accepted (fmrico 2026-12-29).
+
+**The problem.** The files of a domain changed in place (`update_atomic`, `Journal`: the routers
+file, mode requests, the modes log, the refusals of the seal) are changed by one writer at a
+time under the lock `<file>.writing`. A writer that found it taken tried again every 1 ms and
+gave up after 2 s with "is busy": no order among the writers, a millisecond of polling each,
+and a change refused when a writer lost every try. The CI found it on ARM, emulated:
+`changes_in_place_from_many_threads_are_never_lost` (8 threads adding 50 each) lost a change.
+
+**Decision.** A writer waits for the lock in the kernel (`FileLock::acquire`,
+`F_OFD_SETLKW`), woken as the holder lets go; nothing polls and no change is refused for
+having waited. The wait has no time limit: a holder's critical section is a read, a change and
+a write, and a holder that dies lets go with its process (SR-20); a holder that is stopped
+keeps the others waiting, as any lock does. None of these files is written from a real-time
+thread (8.36). The same system call as `try_acquire`, with the waiting command: no new unsafe.
+
+**Tests.** The waiter gets the lock only after its holder lets go; a waiter is woken when the
+holding process is killed; the test above, 10 times under load.
+
 ## 6. Reading and writing: the get/set model
 
 A component communicates through **ports**. An input port (`In<T>`) reads a topic; an output
@@ -16274,3 +16295,4 @@ When you add a decision, add its row.
 | D-185 | 13.22 What crosses machines is checked end to end | 13.20, D-110, D-115, D-175 |
 | D-186 | 13.23 A step never writes the console | 13.11, 22, D-47 |
 | D-187 | 8.36 A real-time thread opens no file | 8.3, 8.22, D-170, D-184, Aud-9 |
+| D-188 | 5.21 A writer of a domain file waits in the kernel | 5.12, 16.8, 8.36, SR-20 |

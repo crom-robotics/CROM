@@ -53,10 +53,12 @@ fn errors_are_reported() {
     let dir = TestDir::new("lock-errors");
     // A directory cannot be locked as a file, and a path through a file does not exist.
     assert!(FileLock::try_acquire(dir.path()).is_err());
+    assert!(FileLock::acquire(dir.path()).is_err());
     std::fs::write(dir.path().join("file"), "x").unwrap();
     assert!(FileLock::try_acquire(&dir.path().join("file/inside")).is_err());
     assert!(FileLock::is_held(&dir.path().join("file/inside")).is_err());
     assert!(FileLock::try_acquire(&dir.path().join("missing/dir/lock")).is_err());
+    assert!(FileLock::acquire(&dir.path().join("missing/dir/lock")).is_err());
     std::fs::remove_file(dir.path().join("file")).unwrap();
 }
 
@@ -159,5 +161,56 @@ fn the_lock_of_a_killed_process_is_free() {
     // No stale state: the kernel released it with the process.
     assert!(!FileLock::is_held(&path).unwrap());
     assert!(FileLock::try_acquire(&path).unwrap().is_some());
+    std::fs::remove_file(&path).unwrap();
+}
+
+// A waiter gets the lock only once its holder lets go, woken by the kernel (D-188).
+#[test]
+fn acquire_waits_until_the_holder_lets_go() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = TestDir::new("lock-wait");
+    let path = dir.path().join("the.lock");
+    let held = FileLock::try_acquire(&path).unwrap().expect("free");
+    let released = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let waiter = s.spawn(|| {
+            let got = FileLock::acquire(&path).unwrap();
+            assert!(released.load(Ordering::SeqCst), "taken while held");
+            drop(got);
+        });
+        released.store(true, Ordering::SeqCst);
+        drop(held);
+        waiter.join().unwrap();
+    });
+    assert!(!FileLock::is_held(&path).unwrap());
+    // Free: taken at once.
+    drop(FileLock::acquire(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+}
+
+// Verifies SR-20.
+#[test]
+fn a_waiter_is_woken_when_the_holding_process_is_killed() {
+    let _alone = alone();
+    let dir = TestDir::new("lock-wait-kill");
+    let path = dir.path().join("the.lock");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "lock_holder_entry", "--nocapture", "--test-threads=1"])
+        .env("CROM_LOCK_TEST_PATH", &path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !FileLock::is_held(&path).unwrap() {
+        assert!(Instant::now() < deadline, "the child never took the lock");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::scope(|s| {
+        let waiter = s.spawn(|| FileLock::acquire(&path).unwrap());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(waiter.join().unwrap());
+    });
     std::fs::remove_file(&path).unwrap();
 }

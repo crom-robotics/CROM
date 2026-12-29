@@ -68,25 +68,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8], durable: Durable) -> std::io::Res
 /// The suffix of the lock of a file changed in place by [`update_atomic`] or [`Journal`].
 pub const WRITING: &str = ".writing";
 
-/// How long a writer waits for another to finish changing the same file.
-const WAIT_FOR_WRITER: std::time::Duration = std::time::Duration::from_secs(2);
-
-// Holds `<path>.writing` until dropped: one writer at a time changes `path`. The critical
-// sections are short (read, change, write): a busy file is tried again for a while.
+// Holds `<path>.writing` until dropped: one writer at a time changes `path`, the others wait
+// in the kernel and are woken as it is let go (D-188).
 fn lock_for_writing(path: &Path) -> std::io::Result<crate::FileLock> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(WRITING);
-    let lock = path.with_file_name(name);
-    let deadline = std::time::Instant::now() + WAIT_FOR_WRITER;
-    loop {
-        if let Some(held) = crate::FileLock::try_acquire(&lock)? {
-            return Ok(held);
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, format!("{} is busy", path.display())));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    crate::FileLock::acquire(&path.with_file_name(name))
 }
 
 /// Changes `path` with `change`, which gets what it holds (`None` if there is none) and

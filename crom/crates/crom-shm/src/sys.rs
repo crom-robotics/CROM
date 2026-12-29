@@ -285,9 +285,21 @@ fn whole_file(kind: libc::c_short) -> libc::flock {
 /// Takes a write lock on the whole of `file` that belongs to this open file (OFD): `false`
 /// if somebody else holds one, or a signal came.
 pub(crate) fn try_lock(file: &File) -> io::Result<bool> {
+    set_lock(file, libc::F_OFD_SETLK)
+}
+
+/// Takes that lock, waiting in the kernel while somebody else holds it (D-188).
+pub(crate) fn lock(file: &File) -> io::Result<()> {
+    while !set_lock(file, libc::F_OFD_SETLKW)? {}
+    Ok(())
+}
+
+// The write lock on the whole of `file` with `cmd` (F_OFD_SETLK or F_OFD_SETLKW): `false` if
+// held by somebody else (the first) or a signal came (either).
+fn set_lock(file: &File, cmd: libc::c_int) -> io::Result<bool> {
     let lock = whole_file(libc::F_WRLCK as libc::c_short);
     // SAFETY: a descriptor this process owns, and a valid lock for the call.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &lock) } == 0 {
+    if unsafe { libc::fcntl(file.as_raw_fd(), cmd, &lock) } == 0 {
         return Ok(true);
     }
     let err = io::Error::last_os_error();

@@ -20,7 +20,7 @@
 // The lock is a write lock on the whole file that belongs to the open file (OFD): another
 // open file of the same process does not get it, and it goes away when the last copy of the
 // handle is closed.
-use crate::sys::{is_locked, try_lock};
+use crate::sys::{is_locked, lock, try_lock};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -43,6 +43,14 @@ impl FileLock {
     pub fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
         let file = open(path)?;
         Ok(try_lock(&file)?.then_some(FileLock { _file: file }))
+    }
+
+    /// Takes the lock on `path` (created if missing), waiting in the kernel while another
+    /// process, or another handle of this one, holds it: woken when it is let go (D-188).
+    pub fn acquire(path: &Path) -> io::Result<Self> {
+        let file = open(path)?;
+        lock(&file)?;
+        Ok(FileLock { _file: file })
     }
 
     /// Whether somebody holds the lock on `path` right now. A file that does not
