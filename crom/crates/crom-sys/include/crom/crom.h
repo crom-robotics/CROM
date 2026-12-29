@@ -2319,8 +2319,8 @@ void crom_shared_reader_destroy(crom_shared_reader_t * reader);
 
 /** Notices between activities: any sends, the one that holds the receiver takes them in
  * order, each once; sending never waits (`*sent` false when full). One sender may be used
- * from several threads at once. Its `capacity` cells of `size` bytes take 1 GiB at most: more,
- * or memory the system refuses, is CROM_ERR_ARGUMENT. */
+ * from several threads at once. Its `capacity` cells of `size` bytes take 1 GiB at most, and
+ * are 65535 at most: more, or memory the system refuses, is CROM_ERR_ARGUMENT. */
 crom_status_t crom_mailbox_create(const char * name, size_t capacity, size_t size, crom_mailbox_t ** mailbox);
 /** A sender: as many as wanted. */
 crom_status_t crom_mailbox_sender(crom_mailbox_t * mailbox, crom_mailbox_sender_t ** sender);

@@ -259,6 +259,10 @@ fn an_exchange_larger_than_its_bound_is_refused_before_taking_memory() {
     // Messages of no bytes still take their cells.
     refused(crom::MailboxBytes::kept("/cells", most), "'/cells'");
     refused(Mailbox::with_size("/typed", usize::MAX, Pair::default(), 64), "'/typed'");
+    // Made cell by cell: their number is bounded too, so making one takes a bounded time.
+    let many = crom::MailboxBytes::kept("/many", crom::MAX_MESSAGES + 1);
+    assert!(matches!(&many, Err(crom::Error::Argument(e)) if e.contains("at most 65535 messages")), "{many:?}");
+    assert_eq!(crom::MailboxBytes::kept("/most", crom::MAX_MESSAGES).unwrap().capacity(), crom::MAX_MESSAGES);
     // Within it, made as before.
     let shared = crom::SharedBytes::new("/fits", 1 << 16).unwrap();
     assert_eq!(shared.capacity(), 1 << 16);

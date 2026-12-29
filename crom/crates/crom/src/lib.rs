@@ -183,7 +183,9 @@ pub use group::{fail_transition, refuse};
 pub use guarded::{Guarded, GuardedStats};
 pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
 pub use log::{console_line, Level, Logger, MAX_LOG_TEXT};
-pub use mailbox::{Mailbox, MailboxBytes, MailboxBytesReceiver, MailboxBytesSender, MailboxReceiver, MailboxSender};
+pub use mailbox::{
+    Mailbox, MailboxBytes, MailboxBytesReceiver, MailboxBytesSender, MailboxReceiver, MailboxSender, MAX_MESSAGES,
+};
 pub use param::{Param, ParamOptions, ParamType, ParamValue};
 pub use rate::Rate;
 pub use run::in_step;

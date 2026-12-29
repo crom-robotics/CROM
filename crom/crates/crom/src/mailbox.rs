@@ -33,6 +33,9 @@ use crate::shared::{adopt, check};
 use crate::words::{refused, room, try_boxed, Words};
 use crate::Owner;
 use crom_shm::ring::{self, AtomicU64};
+
+/// Messages a mailbox holds at most at a time: as many as the buffers of a topic of the store.
+pub const MAX_MESSAGES: usize = crom_shm::MAX_BUFFERS as usize;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 
@@ -109,8 +112,8 @@ impl std::fmt::Debug for MailboxBytes {
 impl MailboxBytes {
     /// A mailbox called `name` (what errors say) for `capacity` messages at a time, each
     /// of `size` bytes at most: its memory is taken now and never grows.
-    /// [`Error::Argument`] if its cells would take more than
-    /// [`MAX_EXCHANGE_BYTES`](crate::MAX_EXCHANGE_BYTES), or the system refuses them.
+    /// [`Error::Argument`] for more than [`MAX_MESSAGES`] at a time, if its cells would take
+    /// more than [`MAX_EXCHANGE_BYTES`](crate::MAX_EXCHANGE_BYTES), or the system refuses them.
     pub fn new(name: &str, capacity: usize, size: usize) -> Result<Self, Error> {
         if capacity == 0 {
             return Err(Error::Argument(format!("mailbox '{name}' needs room for one message at least")));
@@ -118,6 +121,12 @@ impl MailboxBytes {
         // Each cell: its words, its stamp and the cell itself.
         let extra = std::mem::size_of::<AtomicU64>() + std::mem::size_of::<Words>();
         room("mailbox", name, capacity, size, extra)?;
+        // Made cell by cell: a bound on their number bounds how long making it takes.
+        if capacity > MAX_MESSAGES {
+            return Err(Error::Argument(format!(
+                "mailbox '{name}' holds at most {MAX_MESSAGES} messages at a time ({capacity} asked)"
+            )));
+        }
         let stamps = try_boxed(capacity, |i| Some(AtomicU64::new(ring::initial(i as u64))));
         let cells = try_boxed(capacity, |_| Words::new(size));
         let (Some(stamps), Some(cells)) = (stamps, cells) else { return Err(refused("mailbox", name)) };
