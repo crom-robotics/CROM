@@ -11274,7 +11274,17 @@ the machine.
    - *Timing*. These measure real time and real-time behaviour. They are judged only on a
      machine prepared to measure (the stress bench, 16.18). In the CI they run, and their
      verdict says "not judged".
-6. **The same everywhere.** Virtual time and `spend` are features of the core. The C
+6. **A test never reaches the user's domain, and leaves nothing.** Today isolation depends
+   on each test remembering to use its `TestDomain`. Two forgot (2026-12-29): a test that
+   makes the component of the process, and one through the C interface. They left dead
+   components in the user's domain 0, and Crom Manager showed them. `/dev/shm` also held
+   385 directories of old test runs. The guard is in the core. The test environments set
+   `CROM_TEST=1`: `.cargo/config.toml` `[env]`, and the `ENV` of every `colcon` test.
+   With it, a domain that only the environment names, the user's, is refused with "a test
+   reached the user's domain: give it a TestDomain". A test that forgets fails at once and
+   leaks nothing. The battery and the CI compare `/dev/shm` before and after the tests,
+   and anything a test left there fails the run.
+7. **The same everywhere.** Virtual time and `spend` are features of the core. The C
    interface (`crom_testing_virtual_time`, `crom_testing_spend`) gives them to the tests of
    every binding, which only adapt them.
 
