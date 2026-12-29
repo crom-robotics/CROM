@@ -72,16 +72,22 @@ def test_rt_logger_reports_its_name():
     code, output = run('rt_logger', 2.2)
     assert code == 0, output
     said = reports(output)
-    assert said['/rtlogger:rtlogger'][0] == 'shutdown' and said['/rtlogger:rtlogger'][1] >= 5, output
+    assert said['/rtlogger'][0] == 'shutdown' and said['/rtlogger'][1] >= 5, output
     hellos = [int(n) for (n,) in lines(output, r'Hello (\d+)$')]
     assert hellos == list(range(1, len(hellos) + 1)), output
 
 
+# When a cycle was due is its time less how late it began: two clocks read nanoseconds apart,
+# far below what a wrong origin or offset makes (tens of milliseconds).
+DUE_MS = 5.0
+
+
 def cycles(output):
-    # The time of each cycle of each activity, by cycle number.
+    # When each cycle of each activity began and when it was due, by cycle number.
     found = {}
-    for logger, which, number, at in lines(output, r'\[(rtlogger_\d)\]: (step|auxiliary_step) (\d+) at (\d+)'):
-        found.setdefault(int(number), {})[f'{logger}_{which}'] = int(at)
+    pattern = r'\[(rtlogger_\d)\]: (step|auxiliary_step) (\d+) at (\d+) planned (\d+)'
+    for logger, which, number, at, planned in lines(output, pattern):
+        found.setdefault(int(number), {})[f'{logger}_{which}'] = (int(at), int(planned))
     return found
 
 
@@ -92,9 +98,12 @@ def test_rt_multi_logger_fires_together():
     seen = cycles(output)
     full = [k for k, at in seen.items() if len(at) == 10]
     assert len(full) >= 5, output
-    # The time of a cycle is when its thread began it: a loaded machine delays one now and then.
-    spreads = sorted((max(seen[k].values()) - min(seen[k].values())) / 1e6 for k in full)
-    assert spreads[len(spreads) // 2] < 5.0 and spreads[-1] < 40.0, f'the ten activities apart (ms): {spreads}'
+    # Each cycle is due at the same instant for the ten (one origin, aligned periods): when its
+    # thread began it depends on the machine (16.18) and is only said.
+    for k in full:
+        due = [planned for _, planned in seen[k].values()]
+        began = sorted((at - min(a for a, _ in seen[k].values())) / 1e6 for at, _ in seen[k].values())
+        assert (max(due) - min(due)) / 1e6 < DUE_MS, f'cycle {k} due apart (ms): {(max(due) - min(due)) / 1e6}; began (ms): {began}'
 
 
 def test_rt_multi_logger_staggered_by_offsets():
@@ -103,9 +112,14 @@ def test_rt_multi_logger_staggered_by_offsets():
     seen = cycles(output)
     full = [k for k, at in seen.items() if len(at) == 10]
     assert len(full) >= 4, output
-    for i in range(1, 5):
-        gaps = sorted((seen[k][f'rtlogger_{i + 1}_step'] - seen[k][f'rtlogger_{i}_step']) / 1e6 for k in full)
-        assert 15.0 < gaps[len(gaps) // 2] < 25.0, f'rtlogger_{i + 1} after rtlogger_{i} (ms): {gaps}'
+    # Each one is due 20 ms after the one before, its two activities together.
+    for k in full:
+        for i in range(1, 6):
+            pair = seen[k][f'rtlogger_{i}_step'][1] - seen[k][f'rtlogger_{i}_auxiliary_step'][1]
+            assert abs(pair) / 1e6 < DUE_MS, f'cycle {k}: the two of rtlogger_{i} due {pair / 1e6} ms apart'
+        for i in range(1, 5):
+            gap = (seen[k][f'rtlogger_{i + 1}_step'][1] - seen[k][f'rtlogger_{i}_step'][1]) / 1e6
+            assert abs(gap - 20.0) < DUE_MS, f'cycle {k}: rtlogger_{i + 1} due {gap} ms after rtlogger_{i}'
 
 
 def test_talker_listener_made_in_any_order_hears_each_number_at_once():

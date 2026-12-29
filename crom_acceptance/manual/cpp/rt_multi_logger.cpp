@@ -29,6 +29,12 @@ void waste_time(crom::Duration duration)
   while (std::chrono::steady_clock::now() - start < duration.to_chrono()) {}
 }
 
+// When the cycle was due: its time less how late it began.
+long planned(const crom::Cycle & cycle)
+{
+  return static_cast<long>(cycle.now().nanoseconds() - cycle.late().count());
+}
+
 class RTLogger : public crom::Component
 {
 public:
@@ -44,14 +50,15 @@ public:
   // The cycle is not kept (it cannot be): its number and its time are.
   void step(crom::Cycle & cycle)
   {
-    info("step %lu at %ld", static_cast<unsigned long>(cycle.number()), static_cast<long>(cycle.now().nanoseconds()));
+    info("step %lu at %ld planned %ld", static_cast<unsigned long>(cycle.number()),
+      static_cast<long>(cycle.now().nanoseconds()), planned(cycle));
     waste_time(20ms);
   }
 
   void auxiliary_step(crom::Cycle & cycle)
   {
-    info("auxiliary_step %lu at %ld", static_cast<unsigned long>(cycle.number()),
-      static_cast<long>(cycle.now().nanoseconds()));
+    info("auxiliary_step %lu at %ld planned %ld", static_cast<unsigned long>(cycle.number()),
+      static_cast<long>(cycle.now().nanoseconds()), planned(cycle));
     waste_time(20ms);
   }
 };
