@@ -870,3 +870,10 @@ CE-162:
   kind: system
   reason: "The wait for the lock is interrupted only by a signal with a handler installed without SA_RESTART during the wait; CROM installs none such (D-188)."
   shown_by: ["crom/crates/crom-shm/tests/lock.rs::acquire_waits_until_the_holder_lets_go"]
+CE-163:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if life.starting() {"
+  never: "true"
+  kind: interleaving
+  reason: "Asked while the driver of the run takes the life cycle to its starting state: taken when a thread of the run looks before the driver's first transition ends, which the order of the threads decides."
+  shown_by: ["crom/crates/crom/tests/run_components.rs::a_run_that_starts_a_component_inactive_runs_no_step_on_the_state_an_earlier_run_left"]

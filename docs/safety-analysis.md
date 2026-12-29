@@ -377,6 +377,7 @@ tests, or an assumption of use that the integrator must make true.
 | CE-160 | `crom/crates/crom/src/io.rs` | `if required \|\| !self.warned.contains(writer) {` | false | defensive: A writer said without help is known to the input from then on; it is forgotten only once it leaves the listing, which takes it out of the said ones too, and a writer id never comes back. |  |
 | CE-161 | `crom/crates/crom/src/io.rs` | `if wait_free && crate::describe::requested() {` | true | outside: Taken when a program runs with --crom-describe: the program the test runs, not the test. | `crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs` |
 | CE-162 | `crom/crates/crom-shm/src/sys.rs` | `while !set_lock(file, libc::F_OFD_SETLKW)? {}` | true | system: The wait for the lock is interrupted only by a signal with a handler installed without SA_RESTART during the wait; CROM installs none such (D-188). | `crom/crates/crom-shm/tests/lock.rs::acquire_waits_until_the_holder_lets_go` |
+| CE-163 | `crom/crates/crom/src/run.rs` | `if life.starting() {` | true | interleaving: Asked while the driver of the run takes the life cycle to its starting state: taken when a thread of the run looks before the driver's first transition ends, which the order of the threads decides. | `crom/crates/crom/tests/run_components.rs::a_run_that_starts_a_component_inactive_runs_no_step_on_the_state_an_earlier_run_left` |
 
 ## Tools
 
