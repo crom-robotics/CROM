@@ -87,13 +87,17 @@ mod watch {
     pub fn calls<R: Send>(body: impl FnOnce(&Gate) -> R + Send) -> (R, Vec<i64>) {
         let gate = Gate { counting: AtomicBool::new(false) };
         let listener = AtomicI32::new(-1);
+        // The thread under test: only its calls count, not those of threads it made.
+        let tid = AtomicI32::new(0);
         let done = AtomicBool::new(false);
         let seen = Mutex::new(Vec::new());
         let result = std::thread::scope(|threads| {
             // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
             let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, SeqCst));
-            threads.spawn(|| supervise(&listener, &done, &gate, &seen));
+            threads.spawn(|| supervise(&listener, &tid, &done, &gate, &seen));
             let watched = threads.spawn(|| {
+                // SAFETY: a plain system call, before the filter.
+                tid.store(unsafe { libc::gettid() }, SeqCst);
                 let fd = install();
                 // The supervisor takes it from here: telling it is no system call.
                 listener.store(fd, SeqCst);
@@ -105,8 +109,9 @@ mod watch {
         });
         let fd = listener.load(SeqCst);
         if fd >= 0 {
-            // SAFETY: the listener is ours and nobody uses it any more.
-            unsafe { libc::close(fd) };
+            // Threads the body made for good (the process's own, made at first use) carry the
+            // filter: their calls go on being let through until none is left, never refused.
+            std::thread::spawn(move || let_through_until_unused(fd));
         }
         match result {
             Ok(r) => (r, seen.into_inner().unwrap()),
@@ -132,7 +137,33 @@ mod watch {
         }
     }
 
-    fn supervise(listener: &AtomicI32, done: &AtomicBool, gate: &Gate, seen: &Mutex<Vec<i64>>) {
+    // Lets every call of the threads still under the filter go on, until the kernel says none
+    // is left (POLLHUP); then lets the listener go.
+    fn let_through_until_unused(fd: i32) {
+        loop {
+            let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd.
+            let ready = unsafe { libc::poll(&mut poll, 1, -1) };
+            if ready > 0 && poll.revents & libc::POLLIN != 0 {
+                // SAFETY: the kernel asks for a zeroed notification to fill.
+                let mut notif: Notif = unsafe { std::mem::zeroed() };
+                // SAFETY: a notification of the size the ioctl says.
+                if unsafe { libc::ioctl(fd, IOCTL_NOTIF_RECV, &mut notif) } == 0 {
+                    let resp = Resp { id: notif.id, val: 0, error: 0, flags: USER_NOTIF_FLAG_CONTINUE };
+                    // SAFETY: a response of the size the ioctl says; an error means the thread is gone.
+                    let _ = unsafe { libc::ioctl(fd, IOCTL_NOTIF_SEND, &resp) };
+                }
+            } else if ready < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            } else if ready < 0 || poll.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                break;
+            }
+        }
+        // SAFETY: the listener is ours and nothing uses it any more.
+        unsafe { libc::close(fd) };
+    }
+
+    fn supervise(listener: &AtomicI32, tid: &AtomicI32, done: &AtomicBool, gate: &Gate, seen: &Mutex<Vec<i64>>) {
         let fd = loop {
             let fd = listener.load(SeqCst);
             if fd >= 0 {
@@ -156,7 +187,7 @@ mod watch {
                     continue;
                 }
                 // The thread is stopped in this call: its gate cannot change meanwhile.
-                if gate.counting.load(SeqCst) {
+                if gate.counting.load(SeqCst) && i64::from(notif.pid) == i64::from(tid.load(SeqCst)) {
                     let nr = i64::from(notif.data.nr);
                     if nr == sys(libc::SYS_openat) {
                         // Same address space, and the thread waits in this call: its path
