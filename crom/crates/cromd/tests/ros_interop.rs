@@ -331,7 +331,8 @@ fn both_directions_at_once() {
     assert!(echoed.contains("data: 'relayed: Hello World: "), "ros2 topic echo printed:\n{echoed}");
     assert_eq!(nodes.lines().filter(|l| l.trim() == "/crom_bridge_user").count(), 1, "one node, once:\n{nodes}");
 
-    // And once it is gone, ROS no longer lists it.
+    // And once it is gone, ROS no longer lists it: as a ROS 2 node it keeps `/rosout` while it lives (D-179).
+    drop(c);
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let nodes = world.cli(&["node", "list", "--no-daemon"]);
