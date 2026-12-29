@@ -120,7 +120,7 @@ SR-16:
     - "crom/crates/crom-shm/src/protocol.rs#notify_publish"
     - "crom/crates/crom-shm/src/reader.rs#wait"
 SR-17:
-  text: "What a dead process leaves is recognised and removed by a process other than the daemon (a reader between cycles, an arriving writer): a link to the memory of a process that no longer runs is dead whether the kernel says 'not found' or 'permission denied'."
+  text: "What a dead process leaves is recognised and removed by a process other than the daemon (a reader between cycles, an arriving writer): a link to the memory of a process that no longer runs is dead whether the kernel says 'not found' or 'permission denied' (a process that is exiting no longer runs: a reader that adopts it finds it gone)."
   controls: [UCA-4, FM-17]
   from: [D-113]
   code:

@@ -55,7 +55,11 @@ pub(crate) fn start_time(pid: u32) -> Option<u64> {
     parse_stat(std::str::from_utf8(stat.get(..filled)?).ok()?)
 }
 
-/// Extracts the start time from a `/proc/<pid>/stat` line; zombies count as gone.
+// The flag of a task that is exiting (`PF_EXITING`, include/linux/sched.h): it never runs again.
+const PF_EXITING: u32 = 0x4;
+
+/// Extracts the start time from a `/proc/<pid>/stat` line; a process that is exiting, or a
+/// zombie, counts as gone.
 pub(crate) fn parse_stat(stat: &str) -> Option<u64> {
     // The command name may contain spaces and parentheses: skip to the last ')'.
     let rest = &stat[stat.rfind(')')? + 1..];
@@ -64,8 +68,14 @@ pub(crate) fn parse_stat(stat: &str) -> Option<u64> {
     if state == "Z" || state == "X" || state == "x" {
         return None;
     }
-    // starttime is field 22; `state` was field 3.
-    fields.nth(18)?.parse().ok()
+    // flags is field 9: exiting, its memory and descriptors are being torn down (its
+    // /proc/<pid>/fd says "permission denied" then) and it is not a zombie yet.
+    let flags: u32 = fields.nth(5)?.parse().ok()?;
+    if flags & PF_EXITING != 0 {
+        return None;
+    }
+    // starttime is field 22.
+    fields.nth(12)?.parse().ok()
 }
 
 /// Pid of this process.
@@ -79,8 +89,8 @@ pub(crate) fn is_alive(pid: u32, start: u64) -> bool {
 }
 
 /// A process by its pid and the time it started (D-118): another process that is given the
-/// same pid later is not it, and one that ended (a zombie included) is not running. The one
-/// way CROM tells whether a process runs.
+/// same pid later is not it, and one that ended or is exiting (a zombie included) is not
+/// running. The one way CROM tells whether a process runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Identity {
     /// Its pid.
@@ -110,8 +120,8 @@ impl Identity {
     }
 }
 
-/// Whether a process with `pid` runs (a zombie does not), for what knows only its pid: a
-/// pid given to another process since looks alive. Prefer [`Identity`].
+/// Whether a process with `pid` runs (an exiting one or a zombie does not), for what knows
+/// only its pid: a pid given to another process since looks alive. Prefer [`Identity`].
 #[must_use]
 pub fn pid_runs(pid: u32) -> bool {
     start_time(pid).is_some()
