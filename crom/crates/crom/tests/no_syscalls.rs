@@ -641,7 +641,7 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
     let (steps, calls) = watch::calls(|gate| {
         let mut cycle = Cycle::for_component(&c, schedule).unwrap();
         // How many times the step read another writer than before.
-        let (mut last, mut switches) = (None, 0u32);
+        let (mut last, switches) = (None, std::cell::Cell::new(0u32));
         let mut one = |n: u64| {
             let mut ports = (&mut input, &mut out);
             match cycle.begin(&mut ports).unwrap() {
@@ -649,7 +649,7 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
                     let _ = ports.0.get().unwrap();
                     let writer = ports.0.info().map(|i| i.writer);
                     if writer.is_some() && writer != last {
-                        switches += 1;
+                        switches.set(switches.get() + 1);
                         last = writer;
                     }
                     ports.1.set(&Reading { count: n, value: 0.25 }).unwrap();
@@ -662,10 +662,11 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
         one(1);
         one(2);
         gate.on();
-        // A thousand cycles at least, and until the churn made twenty changes (at most a
-        // hundred thousand: 50 s).
+        // A thousand cycles at least, and until the churn made twenty changes and the step read
+        // five of its writers: when the discoverer (no real time) gets a processor is the
+        // machine's (16.18). At most a hundred thousand: 50 s.
         let mut n = 3;
-        while n <= 1000 || (made.load(SeqCst) < 20 && n < 100_000) {
+        while n <= 1000 || ((made.load(SeqCst) < 20 || switches.get() < 5) && n < 100_000) {
             one(n);
             n += 1;
         }
@@ -673,7 +674,7 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
         drop(one);
         let report = cycle.report();
         drop(cycle);
-        (report.steps, report.deadline_misses, switches, n - 1)
+        (report.steps, report.deadline_misses, switches.get(), n - 1)
     });
     stop.store(true, SeqCst);
     let changes = churn.join().unwrap();
