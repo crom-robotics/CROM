@@ -603,51 +603,37 @@ fn cycler(a: &Value, log: &mut Log) -> Result<(), String> {
     Ok(())
 }
 
-// The same cycles without CROM: an ordinary thread that sleeps until each instant and does
-// the same work, beside the cyclers: what the machine allows an ordinary thread.
+// The same cycles without CROM: a thread that sleeps until each instant and does the same
+// work, beside the cyclers: what the machine allows an ordinary thread, or with `cpu` and
+// `priority` a real-time one.
 fn bare(a: &Value, log: &mut Log) -> Result<(), String> {
     let hz = f64_of(a, "hz");
     if !(1.0..=20_000.0).contains(&hz) {
         return Err(format!("rate {hz} Hz not understood"));
     }
     let period = Duration::from_nanos((1e9 / hz).round() as u64);
-    let work_ns = u64_of(a, "work_us") * 1000;
+    let work_time = Duration::from_micros(u64_of(a, "work_us"));
+    let rt = match (a.get("priority").map(as_u64), a.get("cpu").map(as_u64)) {
+        (Some(p), Some(c)) => Some((i32::try_from(p).map_err(|_| format!("priority {p}"))?, c as usize)),
+        (None, None) => None,
+        _ => return Err("real time needs both priority and cpu".into()),
+    };
     let life = Duration::from_secs(u64_of(a, "life").max(5));
     let flags = Arc::new(Flags::default());
     std::mem::forget(control(flags.clone())?);
-    let (mut late_hist, mut cycles, mut late, mut skipped, mut sink) = (Histogram::default(), 0u64, 0u64, 0u64, 0u64);
-    let started = Instant::now();
-    let mut next = crom::rt::monotonic_now() + period;
     say("ready");
-    while !flags.stop.load(Ordering::Relaxed) && started.elapsed() < life {
-        crom::rt::sleep_until(next);
-        let start = crom::rt::monotonic_now();
-        if start < next {
-            continue;
-        }
-        late_hist.add(u64::try_from((start - next).as_nanos()).unwrap_or(u64::MAX));
-        work(now_ns(), work_ns, &mut sink);
-        let end = crom::rt::monotonic_now();
-        cycles += 1;
-        late += u64::from(end - next > period);
-        // As CROM does: the next instant, whole periods that went by dropped.
-        next += period;
-        if end >= next {
-            let n = ((end - next).as_nanos() / period.as_nanos()) as u32;
-            skipped += u64::from(n);
-            next += period * n;
-        }
-    }
+    let b = bare_cycle(period, work_time, rt, u64::MAX, life, &flags.stop)?;
     log.event(
         "summary",
         vec![
-            ("cycles", int(cycles)),
-            ("late", int(late)),
-            ("skipped", int(skipped)),
-            ("late_p50_us", us(late_hist.quantile(0.5))),
-            ("late_p99_us", us(late_hist.quantile(0.99))),
-            ("late_max_us", us(late_hist.max())),
-            ("sink", int(sink & 1)),
+            ("cycles", int(b.cycles)),
+            ("late", int(b.missed)),
+            ("late_starts", int(b.late_starts)),
+            ("skipped", int(b.skipped)),
+            ("late_p50_us", us(b.start.quantile(0.5))),
+            ("late_p99_us", us(b.start.quantile(0.99))),
+            ("late_max_us", us(b.start.max())),
+            ("sink", int(b.sink & 1)),
         ],
     );
     say("done");
@@ -656,6 +642,116 @@ fn bare(a: &Value, log: &mut Log) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+/// What the same cycles without CROM did ([`bare_cycle`]).
+#[derive(Debug, Default)]
+struct Bare {
+    cycles: u64,
+    // Ended after their period, as CROM counts a deadline miss.
+    missed: u64,
+    // Started too late to do their work within the period.
+    late_starts: u64,
+    skipped: u64,
+    // How late each cycle started.
+    start: Histogram,
+    sink: u64,
+}
+
+// Cycles of `period` doing `work_time`, on this thread, `most` instants at most (skipped ones
+// counted), until `stop` or `life`; with `rt` (priority, cpu) in real time on that processor.
+fn bare_cycle(
+    period: Duration,
+    work_time: Duration,
+    rt: Option<(i32, usize)>,
+    most: u64,
+    life: Duration,
+    stop: &AtomicBool,
+) -> Result<Bare, String> {
+    let _rt = rt.map(|(p, c)| crom::rt::RealTime::enter(p, Some(c))).transpose().map_err(|e| e.to_string())?;
+    let work_ns = u64::try_from(work_time.as_nanos()).unwrap_or(u64::MAX);
+    let mut b = Bare::default();
+    let started = Instant::now();
+    let mut next = crom::rt::monotonic_now() + period;
+    while b.cycles + b.skipped < most && !stop.load(Ordering::Relaxed) && started.elapsed() < life {
+        crom::rt::sleep_until(next);
+        let start = crom::rt::monotonic_now();
+        if start < next {
+            continue;
+        }
+        b.start.add(u64::try_from((start - next).as_nanos()).unwrap_or(u64::MAX));
+        b.late_starts += u64::from(start - next + work_time > period);
+        work(now_ns(), work_ns, &mut b.sink);
+        let end = crom::rt::monotonic_now();
+        b.cycles += 1;
+        b.missed += u64::from(end - next > period);
+        // As CROM does: the next instant, whole periods that went by dropped.
+        next += period;
+        if end >= next {
+            let n = ((end - next).as_nanos() / period.as_nanos()) as u32;
+            b.skipped += u64::from(n);
+            next += period * n;
+        }
+    }
+    Ok(b)
+}
+
+/// `crom_stress bare <cpu> <priority> <period_us> <work_us> <cycles>`: the same cycle without
+/// CROM in real time, said as `missed=N late_starts=N worst_start_us=N cycles=N skipped=N`,
+/// the reference a test judges a real-time cycle of CROM by (16.18).
+pub fn bare_command(args: &[String]) -> i32 {
+    let (cpu, priority, period, work, most) = match bare_args(args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("crom_stress bare: {e}\nusage: crom_stress bare <cpu> <priority> <period_us> <work_us> <cycles>");
+            return 2;
+        }
+    };
+    // A hang detector: twice the cycles asked, and some.
+    let life = period * u32::try_from(most).unwrap_or(u32::MAX) * 2 + Duration::from_secs(10);
+    match bare_cycle(period, work, Some((priority, cpu)), most, life, &AtomicBool::new(false)) {
+        Ok(b) => {
+            println!(
+                "missed={} late_starts={} worst_start_us={} cycles={} skipped={}",
+                b.missed,
+                b.late_starts,
+                b.start.max() / 1000,
+                b.cycles,
+                b.skipped
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("crom_stress bare: no real time: {e}");
+            3
+        }
+    }
+}
+
+// The arguments of `crom_stress bare`: cpu, priority, period, work and cycles.
+fn bare_args(args: &[String]) -> Result<(usize, i32, Duration, Duration, u64), String> {
+    let [cpu, priority, period, work, cycles] = args else {
+        return Err(format!("five arguments, {} given", args.len()));
+    };
+    let num = |what: &str, v: &str| v.parse::<u64>().map_err(|_| format!("{what} {v:?} is not a whole number"));
+    let cpu = num("cpu", cpu)? as usize;
+    let priority = num("priority", priority)?;
+    if !(1..=crom::rt::MAX_PRIORITY as u64).contains(&priority) {
+        return Err(format!("priority {priority} is not 1 to {}", crom::rt::MAX_PRIORITY));
+    }
+    let period = num("period_us", period)?;
+    if !(50..=1_000_000).contains(&period) {
+        return Err(format!("period {period} us is not 50 us to 1 s"));
+    }
+    let work = num("work_us", work)?;
+    if work >= period {
+        return Err(format!("work {work} us does not fit in a period of {period} us"));
+    }
+    let cycles = num("cycles", cycles)?;
+    if !(1..=1_000_000).contains(&cycles) {
+        return Err(format!("{cycles} cycles is not 1 to 1000000"));
+    }
+    Ok((cpu, priority as i32, Duration::from_micros(period), Duration::from_micros(work), cycles))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1162,43 +1258,6 @@ fn cyclictest_command(tool: &Path, cpu: Option<usize>, priority: i32, period_us:
         c.args(["-a", &cpu.to_string()]);
     }
     c
-}
-
-/// `crom_stress kernel <cpu> <priority> <period_us> <seconds>`: what the kernel alone allows there
-/// (cyclictest), said as `max_us=N p99_us=N samples=N`, for a test to judge a real-time cycle by.
-pub fn kernel(args: &[String]) -> i32 {
-    let arg = |i: usize| args.get(i).and_then(|a| a.parse::<u64>().ok());
-    let (Some(cpu), Some(priority), Some(period_us), Some(seconds), 4) = (arg(0), arg(1), arg(2), arg(3), args.len())
-    else {
-        eprintln!("crom_stress kernel: <cpu> <priority> <period_us> <seconds>");
-        return 2;
-    };
-    let Some(tool) = find_tool("cyclictest") else {
-        eprintln!("crom_stress kernel: cyclictest not found (package rt-tests)");
-        return 2;
-    };
-    let mut c = cyclictest_command(&tool, Some(cpu as usize), priority as i32, period_us, seconds);
-    let out = match c.stdin(Stdio::null()).stderr(Stdio::inherit()).output() {
-        Ok(o) if o.status.success() => o,
-        Ok(o) => {
-            eprintln!("crom_stress kernel: cyclictest failed ({})", o.status);
-            return 3;
-        }
-        Err(e) => {
-            eprintln!("crom_stress kernel: cannot start cyclictest: {e}");
-            return 3;
-        }
-    };
-    match parse_cyclictest(&String::from_utf8_lossy(&out.stdout)) {
-        Some(k) => {
-            println!("max_us={} p99_us={} samples={}", k.max_us, k.p99_us, k.samples);
-            0
-        }
-        None => {
-            eprintln!("crom_stress kernel: cyclictest said nothing readable");
-            3
-        }
-    }
 }
 
 /// cyclictest started, its output kept: ended and read with [`Cyclictest::finish`].
@@ -2024,6 +2083,76 @@ mod tests {
         assert!(parse_cyclictest("nothing").is_none());
         let line = "T: 0 (12345) P:80 I:1000 C:   5000 Min:      2 Act:    3 Avg:    3 Max:      61\n";
         assert_eq!(parse_cyclictest(line).unwrap().max_us, 61);
+    }
+
+    #[test]
+    fn the_arguments_of_bare_are_checked() {
+        let args = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let (cpu, priority, period, work, cycles) = bare_args(&args("5 80 1000 600 6000")).unwrap();
+        assert_eq!((cpu, priority, cycles), (5, 80, 6000));
+        assert_eq!((period, work), (Duration::from_micros(1000), Duration::from_micros(600)));
+        // The limits are in.
+        assert!(bare_args(&args("0 1 50 49 1")).is_ok());
+        assert!(bare_args(&args("0 90 1000000 0 1000000")).is_ok());
+        for bad in [
+            "",
+            "5 80 1000 600",
+            "5 80 1000 600 6000 1",
+            "x 80 1000 600 6000",
+            "-1 80 1000 600 6000",
+            "5 0 1000 600 6000",
+            "5 91 1000 600 6000",
+            "5 80 49 10 6000",
+            "5 80 1000001 600 6000",
+            "5 80 1000 1000 6000",
+            "5 80 1000 600 0",
+            "5 80 1000 600 1000001",
+            "5 80 1000 600.5 6000",
+        ] {
+            assert!(bare_args(&args(bad)).is_err(), "{bad:?} taken");
+        }
+    }
+
+    #[test]
+    fn the_bare_cycle_counts_what_it_did() {
+        // 20 instants of 2 ms, 100 us of work: no miss on any machine but a stalled one.
+        let b = bare_cycle(
+            Duration::from_millis(2),
+            Duration::from_micros(100),
+            None,
+            20,
+            secs(10.0),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(b.cycles + b.skipped, 20);
+        assert_eq!(b.start.count(), b.cycles);
+        // Work longer than the period: every cycle misses, starts late after the first, skips.
+        let b = bare_cycle(
+            Duration::from_millis(1),
+            Duration::from_micros(2500),
+            None,
+            9,
+            secs(10.0),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!((b.missed, b.late_starts), (b.cycles, b.cycles));
+        assert!(b.skipped >= b.cycles, "{b:?}");
+        // Stopped before it starts: nothing.
+        let b =
+            bare_cycle(Duration::from_millis(1), Duration::ZERO, None, 9, secs(10.0), &AtomicBool::new(true)).unwrap();
+        assert_eq!(b.cycles, 0);
+        // A priority real time refuses is said.
+        assert!(bare_cycle(
+            Duration::from_millis(1),
+            Duration::ZERO,
+            Some((0, 0)),
+            1,
+            secs(1.0),
+            &AtomicBool::new(false)
+        )
+        .is_err());
     }
 
     #[test]

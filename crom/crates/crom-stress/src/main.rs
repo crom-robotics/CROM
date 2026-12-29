@@ -252,7 +252,7 @@ const USAGE: &str = "usage:
   crom_stress list
   crom_stress run <scenario|all> [--level quick|full] [--seed N] [--out DIR] [--cromd PATH] [--shm-mount DIR] [--duration SECS|Nm|Nh]
   crom_stress worker <role> <json>   (started by the bench)
-  crom_stress kernel <cpu> <priority> <period_us> <seconds>   (cyclictest, for the tests)";
+  crom_stress bare <cpu> <priority> <period_us> <work_us> <cycles>   (a real-time cycle without CROM, for the tests)";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -267,7 +267,7 @@ fn main() {
             realtime::worker(&args[1], &args[2])
         }
         Some("worker") if args.len() == 3 => worker::main(&args[1], &args[2]),
-        Some("kernel") => realtime::kernel(&args[1..]),
+        Some("bare") => realtime::bare_command(&args[1..]),
         Some("run") if args.len() >= 2 => match run(&args[1], &args[2..]) {
             Ok(true) => 0,
             Ok(false) => 1,
