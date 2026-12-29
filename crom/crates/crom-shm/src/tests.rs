@@ -374,13 +374,19 @@ fn names_encode_without_dots_or_slashes() {
 // Verifies SR-7.
 #[test]
 fn proc_stat_parsing() {
-    let line = |comm: &str, state: &str| {
-        format!("123 ({comm}) {state} 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 4242 20 21")
+    let with = |comm: &str, state: &str, flags: u32| {
+        format!("123 ({comm}) {state} 1 2 3 4 5 {flags} 7 8 9 10 11 12 13 14 15 16 17 18 4242 20 21")
     };
+    let line = |comm: &str, state: &str| with(comm, state, 0x0040_4100);
     assert_eq!(parse_stat(&line("cat", "R")), Some(4242));
     assert_eq!(parse_stat(&line("a b) c (d", "S")), Some(4242), "command with spaces and parens");
     assert_eq!(parse_stat(&line("cat", "Z")), None, "zombie counts as dead");
     assert_eq!(parse_stat(&line("cat", "X")), None);
+    // Exiting (PF_EXITING), not a zombie yet: gone, whatever its state says.
+    assert_eq!(parse_stat(&with("cat", "R", 0x0040_4104)), None, "an exiting process counts as dead");
+    assert_eq!(parse_stat(&with("cat", "D", 0x4)), None);
+    assert_eq!(parse_stat(&with("cat", "R", 0x0040_4100 + 8)), Some(4242), "other flags say nothing");
+    assert_eq!(parse_stat("123 (cat) R 1 2 3 4 5 x 7 8 9 10 11 12 13 14 15 16 17 18 4242"), None, "flags unreadable");
     assert_eq!(parse_stat("123 (cat) R 1 2"), None, "short line");
     assert_eq!(parse_stat("garbage"), None);
     assert_eq!(parse_stat(""), None);

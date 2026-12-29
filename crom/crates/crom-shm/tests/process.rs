@@ -59,6 +59,8 @@ fn child_entry() {
         "wait_and_hang" => child_wait_and_hang(dir),
         "wait_consumer" => child_wait_consumer(dir),
         "relink" => child_relink(dir),
+        "writer_hang_heavy" => child_writer_hang_heavy(dir),
+        "writer_hang_undumpable" => child_writer_hang_undumpable(dir),
         "writer_hang_files" => {
             // Before anything of the store looks at it: memory as files (D-113).
             std::env::set_var("CROM_SEAL", "0");
@@ -120,6 +122,34 @@ fn child_writer_hang(dir: &Path) -> i32 {
     }
     say("ready");
     hang()
+}
+
+// A writer alone in its process (the main thread tears it down, not a zombie yet) with 256 MB
+// in use: killed, it takes milliseconds to go. Said: its pid, then ready.
+fn child_writer_hang_heavy(dir: &Path) -> i32 {
+    // SAFETY: fork; the new process only makes its writer, says so and sleeps.
+    let pid = unsafe { libc::fork() };
+    if pid != 0 {
+        say(&format!("pid {pid}"));
+        hang()
+    }
+    // SAFETY: prctl with integer arguments only: it dies with the child that made it.
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+    let mut memory = vec![0u8; 256 << 20];
+    for page in memory.chunks_mut(4096) {
+        page[0] = 1;
+    }
+    std::hint::black_box(&memory);
+    child_writer_hang(dir)
+}
+
+// A writer whose /proc/<pid>/fd other processes of the user may not open (not dumpable).
+fn child_writer_hang_undumpable(dir: &Path) -> i32 {
+    // SAFETY: prctl with integer arguments only; it touches no memory of this process.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return 96;
+    }
+    child_writer_hang(dir)
 }
 
 // Opens the sealed memory of the writer of `dir` (its slot and its history) and links it, as
@@ -486,6 +516,79 @@ fn a_killed_writer_of_files_leaves_its_lifeline_marked_and_its_files_removed() {
     kid.kill9();
     assert!(remove_stale(dir.path(), SLOT).unwrap());
     assert!(line.dead(), "marked by whoever removed what it left");
+}
+
+// A reader that adopts a writer being torn down (killed, its memory going, not a zombie yet:
+// its /proc/<pid>/fd says "permission denied") finds it gone, never fails (rt_discovery).
+// Verifies SR-17.
+#[test]
+fn a_writer_being_torn_down_is_gone_for_a_reader_that_adopts_it() {
+    if !crom_shm::sealed::on() {
+        eprintln!("this system does not seal memory: not tried");
+        return;
+    }
+    let state = |pid: u32| {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        stat.rfind(')').and_then(|at| stat[at + 1..].split_whitespace().next().map(String::from))
+    };
+    // Each kill is looked at until its process is a zombie; the window is milliseconds long.
+    let mut seen = 0;
+    for _ in 0..10 {
+        let dir = TestDir::new("xexiting");
+        let kid = Kid::spawn("writer_hang_heavy", dir.path(), 0);
+        let pid: u32 = kid.line().strip_prefix("pid ").unwrap().parse().unwrap();
+        assert_eq!(kid.line(), "ready");
+        let data = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "data"))
+            .unwrap();
+        let ended = || matches!(state(pid).as_deref(), None | Some("Z" | "X" | "x"));
+        let torn = || std::fs::File::open(&data).err().and_then(|e| e.raw_os_error()) == Some(libc::EACCES) && !ended();
+        // SAFETY: a signal to the writer this test started.
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+        let deadline = Instant::now() + TIMEOUT;
+        while !ended() {
+            assert!(Instant::now() < deadline, "the writer was not torn down in time");
+            // A reader looks only inside the window: before it the writer is alive.
+            if !torn() {
+                continue;
+            }
+            match Reader::connect(dir.path(), SLOT, &HASH) {
+                Err(Error::NotFound) => {}
+                other => panic!("a reader adopting a writer being torn down got {other:?}"),
+            }
+            // Still torn down: the reader looked in the middle of it.
+            if torn() {
+                seen += 1;
+            }
+        }
+        assert!(remove_stale(dir.path(), SLOT).unwrap());
+        drop(kid);
+        if seen > 0 {
+            return;
+        }
+    }
+    panic!("no writer was seen being torn down in 10 kills");
+}
+
+// A live writer whose memory this process may not open is an error, not a writer gone.
+// Verifies SR-17.
+#[test]
+fn a_live_writer_whose_memory_may_not_be_opened_is_an_error() {
+    if !crom_shm::sealed::on() {
+        eprintln!("this system does not seal memory: not tried");
+        return;
+    }
+    let dir = TestDir::new("xundumpable");
+    let mut kid = Kid::spawn("writer_hang_undumpable", dir.path(), 0);
+    assert_eq!(kid.line(), "ready");
+    let refused = Reader::connect(dir.path(), SLOT, &HASH);
+    assert!(matches!(&refused, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied), "{refused:?}");
+    assert!(remove_stale(dir.path(), SLOT).is_err(), "what cannot be looked at is not removed");
+    assert!(kid.child.try_wait().unwrap().is_none(), "the writer still runs");
+    kid.kill9();
+    assert!(remove_stale(dir.path(), SLOT).unwrap());
 }
 
 // Verifies SR-9.

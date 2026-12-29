@@ -10325,7 +10325,9 @@ the component.
 As built:
 
 - `crom_shm::Identity { pid, start }` (module `proc`: `identity(pid)`, `me()`, `alive()`,
-  `group_gone`) and `pid_runs` are the only liveness checks. A zombie is dead.
+  `group_gone`) and `pid_runs` are the only liveness checks. A zombie is dead, and so is a
+  process that is exiting (`PF_EXITING`): its memory is being torn down and its
+  `/proc/<pid>/fd` says "permission denied" until it is a zombie.
 - `EndpointRecord` carries a `start=` field and has `alive()`. A record written without it
   is judged with the strict `pid_runs`.
 - The status page has a typed `stuck` word (offset 536), written with compare-and-swap in
