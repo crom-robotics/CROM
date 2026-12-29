@@ -108,8 +108,9 @@ pub fn adopt<S: crom_idl::Source>(component: &Component<S>) {
     }
 }
 
-// The logger of the process, its component made first if it was not.
-fn with_logger<R>(f: impl FnOnce(&mut Logger) -> R) -> Option<R> {
+/// Runs `f` with the logger of the process, its component made first if it was not.
+#[doc(hidden)]
+pub fn with_logger<R>(f: impl FnOnce(&mut Logger) -> R) -> Option<R> {
     let mut logger = LOGGER.lock().unwrap_or_else(PoisonError::into_inner);
     if logger.is_none() {
         drop(logger);

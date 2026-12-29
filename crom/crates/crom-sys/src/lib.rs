@@ -135,7 +135,8 @@ impl TfList {
 pub struct crom_component_t {
     inner: Mutex<Component>,
     clock: Clock,
-    // Made the first time the component says something.
+    // The component's own logger, made with it (never at a first line, which may be a
+    // real-time step's); none for the component of the process, which says as the process (D-189).
     logger: Mutex<Option<Logger>>,
     // The buffers of transforms its cycles keep up to date, by the name of the cycles
     // ("" for the main ones).
@@ -166,8 +167,12 @@ impl crom_component_t {
     }
 
     fn with_logger(&self, f: impl FnOnce(&mut Logger)) {
-        let mut logger = self.logger.lock().unwrap_or_else(PoisonError::into_inner);
-        f(logger.get_or_insert_with(|| self.locked().logger()));
+        match self.logger.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            Some(logger) => f(logger),
+            None => {
+                let _ = crom::process::with_logger(f);
+            }
+        }
     }
 }
 
@@ -790,13 +795,14 @@ fn create(
 }
 
 // A component as the interface holds it.
-fn wrapped(inner: Component) -> crom_component_t {
+fn wrapped(mut inner: Component) -> crom_component_t {
+    let logger = Mutex::new(inner.take_logger());
     crom_component_t {
         clock: inner.clock().clone(),
         name: CString::new(inner.name()).unwrap_or_default(),
         namespace: CString::new(inner.namespace()).unwrap_or_default(),
         inner: Mutex::new(inner),
-        logger: Mutex::new(None),
+        logger,
         tfs: Mutex::new(HashMap::new()),
     }
 }

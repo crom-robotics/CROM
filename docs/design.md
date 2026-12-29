@@ -2944,8 +2944,15 @@ time in that thread, and glibc allocated to register its destructor: `test_watch
 it (the Rust allocator does not see what libc allocates). The thread of an activity now sets it
 when it starts (`Running::enter`), before any step.
 
+**One writer per component, in every language.** A component of the C interface (and so of
+C++, Python, Ada and TypeScript) says things from any thread through the component's own
+logger, taken from it when it is made (`Component::take_logger`), never a second one opened at
+its first line (which may be a real-time step's); the component of the process says them as the
+process (`crom::process::with_logger`).
+
 **What it replaces.** `Component::process_logger` (`log.rs`); the rule "a hidden component has
-no `/rosout`" (`component.rs`); the paragraphs that said the process is out of the graph of ROS 2.
+no `/rosout`" (`component.rs`); the logger the C interface made at a component's first line;
+the paragraphs that said the process is out of the graph of ROS 2.
 
 **Tests.** `crom/tests/process.rs`: the process is on record with `/rosout` only, and what its
 real-time steps and `main` say reaches `/rosout` with the program's name, one writer, no

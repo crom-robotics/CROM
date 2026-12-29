@@ -863,3 +863,10 @@ CE-161:
   kind: outside
   reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
   shown_by: ["crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs"]
+CE-162:
+  file: "crom/crates/crom-shm/src/sys.rs"
+  condition: "while !set_lock(file, libc::F_OFD_SETLKW)? {}"
+  never: "true"
+  kind: system
+  reason: "The wait for the lock is interrupted only by a signal with a handler installed without SA_RESTART during the wait; CROM installs none such (D-188)."
+  shown_by: ["crom/crates/crom-shm/tests/lock.rs::acquire_waits_until_the_holder_lets_go"]

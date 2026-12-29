@@ -149,6 +149,13 @@ impl<S: Source> Component<S> {
         self.log.get_mut().unwrap_or_else(|e| e.into_inner()).insert(log)
     }
 
+    /// Takes its own logger, made with it, for a binding that says things for it from any thread
+    /// (one writer of `/rosout` per component, D-189). `None` if the process took it.
+    #[doc(hidden)]
+    pub fn take_logger(&mut self) -> Option<Logger> {
+        self.log.get_mut().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
     /// Says `text` at level debug, as ROS 2 does: on the console and in `/rosout`. Whether
     /// it was said (not below the level of the component).
     pub fn debug(&mut self, text: &str) -> bool {
