@@ -225,7 +225,7 @@ mod tests {
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut seen = Vec::new();
-        while seen.last().is_none_or(|s: &Said<u32>| !s.last) {
+        while !seen.last().is_some_and(|s: &Said<u32>| s.last) {
             assert!(Instant::now() < deadline);
             match waits.take() {
                 Some(said) => seen.push(said),

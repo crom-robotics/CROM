@@ -139,7 +139,7 @@ fn a_cycle_that_keeps_missing_its_deadline_stops_when_asked() {
         .unwrap();
     assert_eq!(report.stop, Stop::DeadlineMissed);
     let missed = missed(&before.into_inner().unwrap(), report.deadline_misses);
-    assert!([3, 5].iter().all(|&i| missed.get(i).is_none_or(|m| *m)), "a slow step is a miss: {missed:?}");
+    assert!([3, 5].iter().all(|&i| missed.get(i).map_or(true, |m| *m)), "a slow step is a miss: {missed:?}");
     assert_eq!(reaction_at(&missed, 2, 4), Some(missed.len() - 1), "it stopped at the second miss: {missed:?}");
 }
 
@@ -165,7 +165,7 @@ fn a_window_of_sixty_four_cycles_counts_them_all() {
         .unwrap();
     assert_eq!(report.stop, Stop::DeadlineMissed);
     let missed = missed(&before.into_inner().unwrap(), report.deadline_misses);
-    assert!(missed[1] && missed.get(61).is_none_or(|m| *m), "a slow step is a miss: {missed:?}");
+    assert!(missed[1] && missed.get(61).map_or(true, |m| *m), "a slow step is a miss: {missed:?}");
     assert_eq!(reaction_at(&missed, 2, 64), Some(missed.len() - 1), "the second miss in 64 cycles: {missed:?}");
 }
 

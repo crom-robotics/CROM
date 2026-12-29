@@ -73,7 +73,7 @@ fn a_component_dropped_leaves_no_record_behind() {
         for name in &left {
             let record = theirs.iter().find(|(path, _)| path.ends_with(name)).and_then(|(_, r)| r.as_ref().ok());
             assert!(
-                record.is_none_or(|r| r.node == "server" && r.topic.starts_with("/sum/_crom_reply/")),
+                record.map_or(true, |r| r.node == "server" && r.topic.starts_with("/sum/_crom_reply/")),
                 "after life {i}: {record:?}"
             );
         }

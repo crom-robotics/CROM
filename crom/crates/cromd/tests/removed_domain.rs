@@ -22,6 +22,9 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+// What Linux says of a directory that is not empty (ErrorKind::DirectoryNotEmpty needs Rust 1.83).
+const ENOTEMPTY: i32 = 39;
+
 #[test]
 fn a_daemon_does_not_make_a_removed_domain_again() {
     let dir = PathBuf::from(format!("/dev/shm/cromd-removed-test-{}", std::process::id()));
@@ -78,7 +81,7 @@ fn a_daemon_stopped_right_after_its_domain_was_removed_does_not_make_it_again() 
         let mut tries = 0;
         while let Err(e) = std::fs::remove_dir_all(&dir) {
             tries += 1;
-            assert!(tries < 100 && e.kind() == std::io::ErrorKind::DirectoryNotEmpty, "round {round}: {e}");
+            assert!(tries < 100 && e.raw_os_error() == Some(ENOTEMPTY), "round {round}: {e}");
             std::thread::sleep(Duration::from_millis(2));
         }
         drop(gateway);
