@@ -18,7 +18,7 @@
 use crom::yaml::{parse, Yaml};
 use crom::{Component, Cycle, Options, ParamOptions, Schedule, State};
 use crom_idl::MemorySource;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -301,6 +301,8 @@ struct Described {
     output: Output,
     took: Duration,
     real: PathBuf,
+    // The describing program, whose own domain must be gone.
+    pid: u32,
 }
 
 impl Drop for Described {
@@ -329,6 +331,7 @@ fn describe(which: &str, how: &[(&str, &str)], args: &[&str]) -> Described {
     }
     let started = Instant::now();
     let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let pid = child.id();
     // Read while it runs: a program that prints a lot must never wait for us to read.
     let drain = |mut from: Box<dyn std::io::Read + Send>| {
         std::thread::spawn(move || {
@@ -351,7 +354,7 @@ fn describe(which: &str, how: &[(&str, &str)], args: &[&str]) -> Described {
         std::thread::sleep(Duration::from_millis(20));
     };
     let output = Output { status, stdout: out.join().unwrap(), stderr: err.join().unwrap() };
-    Described { output, took: started.elapsed(), real }
+    Described { output, took: started.elapsed(), real, pid }
 }
 
 fn get<'a>(node: &'a Yaml, path: &[&str]) -> Option<&'a Yaml> {
@@ -383,20 +386,19 @@ fn description(text: &str) -> Yaml {
     parse(&text[start..]).unwrap()
 }
 
-fn nothing_left(real: &Path) {
+fn nothing_left(d: &Described) {
     // The real domain was not touched, and the domain of the description is gone.
+    let real = &d.real;
     assert!(!real.exists() || std::fs::read_dir(real).unwrap().next().is_none(), "{}", real.display());
+    // Only this child's: other tests describe, or plant leftovers, at the same time.
+    let mine = format!("crom-describe-{}-", d.pid);
     let leftovers: Vec<_> = std::fs::read_dir("/dev/shm")
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("crom-describe-") && !n.starts_with("crom-describe-test-"))
+        .filter(|n| n.starts_with(&mine))
         .collect();
-    // Other tests may be describing at the same time: only those of finished children count.
-    for name in leftovers {
-        let pid: u32 = name.split('-').nth(2).and_then(|p| p.parse().ok()).unwrap_or(0);
-        assert!(Path::new(&format!("/proc/{pid}")).exists(), "left behind: {name}");
-    }
+    assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
 }
 
 #[test]
@@ -444,7 +446,7 @@ fn a_component_says_its_cycle_ports_and_parameters_and_nothing_runs() {
         assert_eq!(get(&y, &[p[0], p[1], "ids"]), Some(&Yaml::List(vec!["1".into(), "2".into()])));
         // Nothing of the services every node has.
         assert!(get(&y, &[c[0], c[1], "services"]).is_none(), "{}", d.stdout());
-        nothing_left(&d.real);
+        nothing_left(&d);
     }
 }
 
@@ -464,7 +466,7 @@ fn every_component_of_the_process_is_there_also_one_made_after_the_first_started
     assert_eq!(scalar(&y, &["/second", "crom", "cycles", "fast", "start"]), "inactive");
     assert_eq!(keys(&y, &["/second", "crom", "inputs"]), ["/fast", "/first"]);
     assert!(get(&y, &["/second", "ros__parameters"]).is_none());
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -500,7 +502,7 @@ fn activities_and_chains_say_what_is_their_own() {
         assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "board"]), "50us open", "{text}");
         assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "state*"]), "700us open", "{text}");
     }
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 // A state used by several components is declared in full: their cycles hold it, nobody
@@ -525,7 +527,7 @@ fn a_state_used_by_several_components_is_held_by_their_cycles_only() {
         assert_eq!(scalar(&y, &[node, "crom", "transitions", "locks", "grid"]), "unknown", "{text}");
     }
     assert!(get(&y, &["/lone", "crom", "transitions"]).is_none(), "{text}");
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -534,7 +536,7 @@ fn a_declared_schedule_is_described_as_the_cycle_of_its_component() {
         let d = describe(which, &[("CROM_DESCRIBE", "1")], &[]);
         assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
         let text = d.stdout();
-        nothing_left(&d.real);
+        nothing_left(&d);
         // One cycle, `/listener` (no `/listener:listener`), and no cycle that only drives.
         let y = description(&text);
         assert_eq!(scalar(&y, &["/listener", "crom", "cycle", "period"]), "100ms", "{text}");
@@ -564,7 +566,7 @@ fn a_single_activity_owns_every_topic_of_its_component() {
     for activity in ["first", "second"] {
         assert!(get(&y, &["/two", "crom", "cycles", activity, "owns"]).is_none(), "{text}");
     }
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -577,7 +579,7 @@ fn a_rate_that_is_asked_is_said_as_it_would_be_now() {
     assert_eq!((of("/b", "period"), of("/b", "min_gap")), ("50ms".into(), "25ms".into()), "{text}");
     // One it cannot give yet: that of its sequence.
     assert_eq!(of("/late", "period"), "10ms", "{text}");
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -593,7 +595,7 @@ fn a_step_on_requests_without_at_most_says_no_least_gap() {
     assert_eq!(gap("/served"), None, "{text}");
     assert_eq!(gap("/limited").as_deref(), Some("50ms"), "{text}");
     assert_eq!(gap("/data").as_deref(), Some("100ms"), "{text}");
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -612,7 +614,7 @@ fn services_and_actions_are_said_by_name_without_their_parts() {
     // A managed component has the services of its life cycle: not part of what it declares.
     assert!(get(&y, &[s[0], s[1], "inputs"]).is_none(), "{}", d.stdout());
     assert!(get(&y, &[s[0], s[1], "outputs"]).is_none(), "{}", d.stdout());
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -634,7 +636,7 @@ fn to_a_file_the_description_is_alone_whatever_the_program_prints() {
     assert_eq!(d.output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&d.output.stderr);
     assert!(err.contains("crom: --crom-describe: cannot write /nonexistent/dir/d.yaml"), "{err}");
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -668,7 +670,7 @@ fn to_a_directory_each_process_writes_its_own_file_whole() {
     assert_eq!(d.output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&d.output.stderr);
     assert!(err.contains("crom: --crom-describe: cannot write /nonexistent/dir/"), "{err}");
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -701,7 +703,7 @@ fn a_program_with_a_loop_of_its_own_is_described_once_it_is_quiet_and_stopped() 
     let before = &d.stdout()[..d.stdout().find("# What this program declares").unwrap()];
     assert!(before.matches("published").count() >= 20, "{before}");
     assert!(!d.stdout()[d.stdout().find("# What").unwrap()..].contains("published"));
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -713,7 +715,7 @@ fn what_a_program_prints_never_lands_inside_or_after_its_description() {
     assert_eq!(keys(&y, &["/chatty", "crom", "outputs"]), ["/said"]);
     let after = &out[out.find("# What this program declares").unwrap()..];
     assert!(!after.contains("talking"), "{after}");
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -722,7 +724,7 @@ fn a_program_waiting_for_what_is_not_there_is_described_too() {
     assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
     let y = description(&d.stdout());
     assert_eq!(keys(&y, &["/asker", "crom", "clients"]), ["/nobody_serves"]);
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -736,7 +738,7 @@ fn a_sequence_says_every_stage_with_its_cycle() {
     assert!(get(&y, &["/controller", "crom", "cycle"]).is_none());
     assert_eq!(scalar(&y, &["/controller", "crom", "cycles", "fast", "period"]), "20ms");
     assert_eq!(scalar(&y, &["/controller", "crom", "inputs", "/reading", "max_age"]), "30ms");
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]
@@ -746,7 +748,7 @@ fn a_program_that_takes_its_time_to_start_its_cycle_is_described_whole() {
     let y = description(&d.stdout());
     assert_eq!(scalar(&y, &["/slow", "crom", "cycle", "period"]), "50ms");
     assert_eq!(keys(&y, &["/slow", "crom", "outputs"]), ["/slow"]);
-    nothing_left(&d.real);
+    nothing_left(&d);
 }
 
 #[test]

@@ -231,13 +231,16 @@ fn a_running_system_sealed_afterwards_takes_nothing_new() {
 // reactions changed, or an input whose freshness changed, does not run as it was checked.
 #[test]
 fn a_cycle_runs_only_with_the_contract_and_the_freshness_that_were_sealed() {
-    use crom::contract::ExecutionContract;
+    use crom::contract::{Direction, ExecutionContract, Own};
     use crom::{Miss, Schedule};
     let t = TestDomain::new();
     let checked = Schedule::every(Duration::from_millis(10)).deadline(Duration::from_millis(5)).handle_signals(false);
     let mut s = system();
     let listener = s.components.get_mut("/listener").unwrap();
-    listener.contracts.insert(String::new(), ExecutionContract::of(&checked).unwrap());
+    // As its description says it: its single activity owns its topics (8.25 rule 1).
+    let mut contract = ExecutionContract::of(&checked).unwrap();
+    contract.own(Own { direction: Direction::Input, name: "/chatter".into() });
+    listener.contracts.insert(String::new(), contract);
     listener.ports.get_mut("inputs").unwrap().get_mut("/chatter").unwrap().max_age = Some(Duration::from_millis(50));
     sealed::seal(&t.domain(), &s, "robot").unwrap();
     let run = |schedule: Schedule, age: Option<u64>| {
@@ -247,7 +250,9 @@ fn a_cycle_runs_only_with_the_contract_and_the_freshness_that_were_sealed() {
         listener.run(schedule.max_cycles(1), &mut heard, |_, _| Ok(()))
     };
     // As checked: it runs.
-    assert!(run(checked, Some(50)).is_ok());
+    if let Err(e) = run(checked, Some(50)) {
+        panic!("refused as checked: {e}");
+    }
     // Another period, another reaction, another freshness: refused, saying what differs.
     let e = closed(run(checked.on_miss(Miss::Stop, 1, 1), Some(50)));
     assert!(e.contains("it does not run as it was checked: it runs with [on_miss: stop 1/1]"), "{e}");
@@ -261,5 +266,7 @@ fn a_cycle_runs_only_with_the_contract_and_the_freshness_that_were_sealed() {
     // A seal of before the contracts says nothing of them.
     let old = system();
     sealed::seal(&t.domain(), &old, "robot").unwrap();
-    assert!(run(checked.on_miss(Miss::Stop, 1, 1), None).is_ok());
+    if let Err(e) = run(checked.on_miss(Miss::Stop, 1, 1), None) {
+        panic!("refused under an old seal: {e}");
+    }
 }
