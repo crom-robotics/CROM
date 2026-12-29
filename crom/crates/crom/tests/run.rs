@@ -45,12 +45,17 @@ impl TestDomain {
     }
 
     fn component(&self, name: &str) -> Component<MemorySource> {
-        let mut source = MemorySource::new();
-        source.insert(TEXT, "string data");
-        source.insert(TINY, "string<=8 data");
-        let domain = Domain::with_dir(7, &self.dir).unwrap();
-        Component::builder(name).domain(domain).interfaces(source).build().unwrap()
+        component_in(&self.dir, name)
     }
+}
+
+// A component of the domain at `dir`.
+fn component_in(dir: &std::path::Path, name: &str) -> Component<MemorySource> {
+    let mut source = MemorySource::new();
+    source.insert(TEXT, "string data");
+    source.insert(TINY, "string<=8 data");
+    let domain = Domain::with_dir(7, dir).unwrap();
+    Component::builder(name).domain(domain).interfaces(source).build().unwrap()
 }
 
 impl Drop for TestDomain {
@@ -529,6 +534,71 @@ fn a_daemon_beat_that_was_old_before_the_cycles_is_not_a_daemon_lost() {
     let schedule = every(10).max_cycles(200).on_daemon_lost(Miss::Stop, Duration::from_millis(500));
     let report = c.run(schedule, (), |_, ()| Ok(())).unwrap();
     assert_eq!(report.stop, Stop::MaxCycles, "{report:?}");
+}
+
+// A daemon that comes after the cycles started beats from `came` to `went`, while ports come
+// and go in the domain if `ports`; the cycles stop when it is lost. How long they ran.
+fn run_while_a_late_daemon_comes_and_goes(t: &TestDomain, c: &mut Component<MemorySource>, ports: bool) -> Duration {
+    let (came, went) = (Duration::from_millis(300), Duration::from_millis(3500));
+    let dir = t.dir.clone();
+    let churn = std::thread::spawn(move || {
+        let started = Instant::now();
+        std::thread::sleep(came);
+        let watch = crom_shm::lifeline::Watch::create(&dir).unwrap();
+        let mut other = ports.then(|| component_in(&dir, "other"));
+        let mut made = Vec::new();
+        while started.elapsed() < went {
+            watch.beat();
+            // Ports made once it can be found: rounds of the discoverer with nothing new for it.
+            if let Some(other) = other.as_mut().filter(|_| started.elapsed() > Duration::from_millis(2300)) {
+                if made.len() < 8 {
+                    made.push(other.connect_out::<Text>(&format!("/late_{}", made.len())).unwrap());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let started = Instant::now();
+    let schedule = rt_every(10).on_daemon_lost(Miss::Stop, Duration::from_millis(500));
+    let report = c.run(schedule, (), |_, ()| Ok(())).unwrap();
+    let took = started.elapsed();
+    churn.join().unwrap();
+    // Found though it was not there at the start, and lost once it went.
+    assert_eq!(report.stop, Stop::DaemonLost, "{report:?}");
+    took
+}
+
+// A real-time cycle opens no file: the discoverer of its process finds the beat of a daemon
+// that came late (D-187), and the cycle reacts when it goes.
+// Verifies SR-33.
+#[test]
+fn a_real_time_cycle_finds_a_daemon_that_came_late_through_the_discoverer() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let took = run_while_a_late_daemon_comes_and_goes(&t, &mut c, true);
+    // Gone at 3.5 s, not believed a second later and lost half a second after that.
+    assert!(took >= Duration::from_millis(4500) && took < Duration::from_secs(12), "{took:?}");
+}
+
+// Where the discoverer cannot join the domain (its epoch cannot be opened), a real-time cycle
+// looks for the beat itself, as an ordinary cycle does.
+// Verifies SR-33.
+#[test]
+fn a_real_time_cycle_the_discoverer_cannot_help_looks_for_the_daemon_itself() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    // Made unreadable, as a domain of another user would be.
+    let epoch = t.dir.join(".epoch");
+    drop(std::fs::OpenOptions::new().create(true).append(true).open(&epoch).unwrap());
+    std::fs::set_permissions(&epoch, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root opens it anyway: nothing to see then.
+    if std::fs::OpenOptions::new().read(true).write(true).open(&epoch).is_ok() {
+        return;
+    }
+    let took = run_while_a_late_daemon_comes_and_goes(&t, &mut c, false);
+    std::fs::set_permissions(&epoch, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(took >= Duration::from_millis(4500) && took < Duration::from_secs(12), "{took:?}");
 }
 
 // Verifies SR-25.

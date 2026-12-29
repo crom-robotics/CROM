@@ -83,7 +83,7 @@ impl<S: Source> Component<S> {
         serve: impl FnOnce() -> Result<(), Error> + Send + 'static,
         stop: impl Fn() + Send + Sync + 'static,
     ) -> Result<KeptEventLoop, Error> {
-        let fqn = crom_core::names::node_fqn(self.namespace(), self.name())?;
+        let fqn = self.fqn();
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err(Error::Argument(format!("{name:?} is not a name for an event loop: letters, digits and '_'")));
         }
@@ -99,7 +99,7 @@ impl<S: Source> Component<S> {
             return Err(Error::Argument(format!("{fqn} already has an activity or event loop called '{name}'")));
         }
         let made = EventLoop {
-            label: crom_core::names::Activity::name(&fqn, Some(name)),
+            label: crom_core::names::Activity::name(fqn, Some(name)),
             role: role.to_string(),
             serve: Box::new(serve),
             stop: Arc::new(stop),

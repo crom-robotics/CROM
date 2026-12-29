@@ -138,7 +138,7 @@ impl LifecycleServices {
         if component.hidden() {
             return None;
         }
-        let node = crom_core::names::node_fqn(component.namespace(), component.name()).ok()?;
+        let node = component.fqn();
         let options = Options::default();
         let serve = |name: &str, service: &str| {
             let service = format!("lifecycle_msgs/srv/{service}");
