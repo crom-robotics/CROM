@@ -143,6 +143,18 @@ function Status({ look }: { look: Look<DeployStatusAnswer> | undefined }) {
         · {good} good kept{s.made ? ` · made ${s.made}` : ''}
         {s.journal ? ` · last switch: ${s.journal}` : ''}
       </span>
+      {s.units
+        .filter((u) => u.crash)
+        .map((u) => {
+          // crom-<system>-<process>.service: the process, as crom deploy core takes it (D-192).
+          const process = u.unit.replace(`crom-${s.system}-`, '').replace(/\.service$/, '');
+          return (
+            <span key={u.unit} className="bad crash">
+              {' '}
+              · {process} dumped core ({u.crash!.signal}) at {u.crash!.at}: crom deploy core {process}
+            </span>
+          );
+        })}
     </span>
   );
 }

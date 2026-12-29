@@ -144,6 +144,32 @@ check "rollback goes to release 1" grep -q "release 1 of e2e runs again" rollbac
 deadline 60 "$CROM" deploy status > status3.txt 2>&1
 check "and it runs" bash -c "grep -q '^release 1,' status3.txt && test \$(grep -c ' active ' status3.txt) -eq 4"
 
+# A crash leaves its evidence (D-192): the process of the talker's unit killed by SIGSEGV dumps
+# core, systemd starts it again, status says so, and crom deploy core brings the core here with
+# every file it had loaded. The fake robot shares this computer's kernel, and its core pattern.
+on_robot "pkill -SEGV -f 'ros2 run crom_examples talker'"
+for _ in $(seq 30); do
+  deadline 60 "$CROM" deploy status > crash.txt 2>&1
+  grep -q "talker dumped core" crash.txt && break
+  sleep 1
+done
+check "status says the talker dumped core" grep -q "talker dumped core (SEGV)" crash.txt
+pattern=$(cat /proc/sys/kernel/core_pattern)
+echo "     (core pattern of this computer: $pattern)"
+rm -rf "$WORK/core-talker"
+deadline 900 "$CROM" deploy core talker --to "$WORK/core-talker" > core.log 2>&1
+case "$pattern" in
+  '|'*systemd-coredump*|'|'*apport*|[!'|']*)
+    check "crom deploy core brings the core" test -s "$WORK/core-talker/core"
+    check "with the files it had loaded" bash -c "test -s '$WORK/core-talker/files.txt' && test -e '$WORK/core-talker/sysroot'\$(head -n 1 '$WORK/core-talker/files.txt')"
+    if command -v gdb >/dev/null; then
+      program="$WORK/core-talker/sysroot$(head -n 1 "$WORK/core-talker/files.txt")"
+      deadline 120 gdb -q -batch -ex "set sysroot $WORK/core-talker/sysroot" -ex bt "$program" "$WORK/core-talker/core" > gdb.txt 2>&1
+      check "and gdb reads its stack" grep -q "^#0 " gdb.txt
+    fi ;;
+  *) check "a machine that keeps no core says so" grep -q "no core of talker" core.log ;;
+esac
+
 # Security on: the router and the ROS 2 nodes the release starts have the certificate of the
 # machine; a node started without it is not seen.
 secured() {

@@ -521,6 +521,30 @@ synchronization, `/dev/shm`, the realtime limit when a process asks for it, the 
 given, the memory controller when a limit is set, and rsync, tar and bash. `crom deploy`
 runs it first and stops on a failure.
 
+## A crash leaves its core
+
+A process that crashes on the robot leaves its core, the memory and threads at that moment, so
+that why it crashed can be read here (D-192). Every process, `cromd` too, starts with the core
+limit as large as the machine allows. Where the core goes is the kernel's
+(`kernel.core_pattern`), and `crom doctor` says what it means: a file in the release, kept by
+systemd-coredump, or by apport, which `crom deploy` lets keep these programs too (in
+`~/.config/apport/settings`); a machine that keeps none is a warning, with the line for root.
+
+```
+[pc ~/ws] $ crom deploy status
+  ...
+  ! easynav dumped core (SEGV) at 2026-12-29T19:37:26+01:00: crom deploy core easynav
+[pc ~/ws] $ crom deploy core easynav
+the core of easynav on robot (it died of SEGV at 1798569446, the clock of the machine), with the 212 files it had loaded, is in crom-cores/robot-easynav-1798569446
+read it with:
+  gdb-multiarch -ex 'set sysroot crom-cores/robot-easynav-1798569446/sysroot' crom-cores/robot-easynav-1798569446/sysroot/home/crom/crom/envs/.../lib/easynav_system/system_main crom-cores/robot-easynav-1798569446/core
+```
+
+`crom deploy core` brings the core with every file the process had loaded, read from the core
+itself, under the same paths: gdb reads it here, for the processor of the robot. A program a
+process started (as `ros2 run` starts one) dumps core without systemd saying so: then it is the
+newest core since the release was made. Crom Manager says which process dumped core too.
+
 ## What happens on the robot
 
 ```
@@ -658,6 +682,7 @@ crom deploy stop|start [--target M] [--file F]
 crom deploy enable|disable [--target M] [--file F]
 crom deploy remove [--yes] [--target M] [--file F]
 crom deploy logs [<process>|cromd] [-f] [-n N] [--target M] [--file F]
+crom deploy core <process> [--to DIR] [--target M] [--file F]
 ```
 
 With `--json`, a program (Crom Manager, a script) reads what they say: `check` the system

@@ -652,6 +652,15 @@ pub static ROOT: Cmd = group(
                     )],
                 ),
                 leaf(
+                    "core",
+                    &[arg("process", Kind::Process)],
+                    &[text(&["--to"], Kind::Dirs), TARGET, SYSTEM_FILE],
+                    &[(
+                        "deploy core <process> [--to DIR] [--target M] [--file F]",
+                        "the last core of a process that crashed, brought here\nwith every file it had loaded, and how gdb reads it",
+                    )],
+                ),
+                leaf(
                     "logs",
                     &[opt("process", Kind::Process)],
                     &[FOLLOW, valued(&["-n"], N, Value::Count(1, u32::MAX as u64)), TARGET, SYSTEM_FILE],

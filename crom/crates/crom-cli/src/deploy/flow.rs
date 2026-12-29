@@ -150,6 +150,12 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
     for w in warns {
         steps.line(&format!("        warn {}", w.text));
     }
+    // Where apport keeps the cores, it is let keep these programs' (D-192).
+    if on_machine(&target, super::cores::ALLOW_APPORT, Duration::from_secs(60), "letting apport keep cores")?
+        .contains("allowed=yes")
+    {
+        steps.line("        apport now keeps the cores of these programs too (~/.config/apport/settings)");
+    }
     // A switch a cut left open there is finished before anything else (D-169).
     if let Some(note) = settle(&target, system, machine)?.filter(|n| n != NOTHING) {
         steps.line(&note);

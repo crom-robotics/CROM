@@ -96,6 +96,18 @@ describe('deployments', () => {
     expect(screen.getByText(/2 good kept · made 2026-12-23 10:00:00/)).toBeTruthy();
   });
 
+  it('a process that dumped core, with how to bring its core here (D-192)', async () => {
+    const units = [
+      { unit: 'crom-nav-cromd.service', state: 'active', restarts: 1, since: 'x', crash: { at: '2026-12-29T19:37:26+01:00', signal: 'SEGV' } },
+      { unit: 'crom-nav-driver.service', state: 'active', restarts: 0, since: 'x', crash: null },
+    ];
+    routes.set('/api/v1/deploy/status?target=kobuki', () => ok(status('kobuki', { units })));
+    render(<Deployments jobEveryMs={0} />);
+    await screen.findByText(/release 3/);
+    expect(screen.getByText(/cromd dumped core \(SEGV\) at 2026-12-29T19:37:26\+01:00: crom deploy core cromd/)).toBeTruthy();
+    expect(screen.queryByText(/driver dumped core/)).toBeNull();
+  });
+
   it('chosen, checked by crom doctor, blocked while one is not ready, then planned and confirmed by the name', async () => {
     render(<Deployments jobEveryMs={0} />);
     await screen.findByText(/release 3/);

@@ -263,6 +263,11 @@ fn the_units_say_order_priority_cpus_and_memory() {
         assert!(unit.lines().any(|l| l == line), "no '{line}' in\n{unit}");
     }
     assert!(!unit.contains("Nice="));
+    // A crash leaves its core, as large as the machine allows (D-192): the scripts of the
+    // processes and of the daemon raise the limit, never above the hard one.
+    let raise = "ulimit -c \"$(ulimit -H -c)\" 2>/dev/null || true";
+    assert!(units::script(&s, &m.processes[2]).contains(raise));
+    assert!(units::cromd_script(&s, m).contains(raise));
     let driver = units::process_unit(&s, m, &m.processes[0]);
     assert!(driver.lines().any(|l| l == "Nice=-5") && !driver.contains("CPUScheduling"), "{driver}");
     assert!(driver.lines().any(|l| l == "After=crom-kobuki_nav-cromd.service"));

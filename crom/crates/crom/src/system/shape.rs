@@ -769,6 +769,7 @@ pub const DEPLOY_STATUS: Shape = Shape::Named(
                 ("state", Shape::Str),
                 ("restarts", Shape::Opt(&Shape::Int)),
                 ("since", Shape::Opt(&Shape::Str)),
+                ("crash", Shape::Opt(&Shape::Obj(&[("at", Shape::Str), ("signal", Shape::Str)]))),
             ])),
         ),
         (

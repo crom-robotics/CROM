@@ -15,6 +15,7 @@
 //! `crom deploy`: a system, described in `crom.system.yaml`, installed and started on the
 //! machines it runs on, with the way back if it does not come up.
 
+pub mod cores;
 pub mod doctor;
 pub mod environment;
 pub mod far;
@@ -109,6 +110,18 @@ pub enum Request {
         /// How many lines of the past.
         lines: u32,
     },
+    /// `deploy core <process> [--to DIR] [--target M] [--file F]`: the last core of a process,
+    /// brought here with what it had loaded (D-192).
+    Core {
+        /// The description.
+        file: PathBuf,
+        /// The machine.
+        target: Option<String>,
+        /// The process (or `cromd`).
+        process: String,
+        /// Where to put it; `crom-cores/<machine>-<process>-<time>` by default.
+        to: Option<PathBuf>,
+    },
     /// `deploy init --ssh S [--robot R] [--name N] [--platform P] [--distro D] [--force] [--dir D]`.
     Init {
         /// Where to write.
@@ -182,6 +195,12 @@ pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
             lines: p.count("-n").map_or(100, |n| n as u32),
         },
         "stop" | "start" | "enable" | "disable" => Request::Control { file, target, verb: verb.to_string() },
+        "core" => Request::Core {
+            file,
+            target,
+            process: p.arg(0).ok_or("core: which process: crom deploy core <process>")?.to_string(),
+            to: p.text("--to").map(PathBuf::from),
+        },
         "remove" => Request::Remove { file, target, yes: p.has("--yes") },
         _ => Request::Deploy { file, target, dry_run: p.has("--dry-run"), check: !p.has("--no-check"), json },
     })
@@ -461,6 +480,12 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             let system = load(file)?;
             let machine = system.machine(target.as_deref())?;
             flow::logs(&system, machine, process.as_deref(), *follow, *lines)
+        }
+        Request::Core { file, target, process, to } => {
+            let system = load(file)?;
+            let machine = system.machine(target.as_deref())?;
+            say(out, &cores::core(&system, machine, process, to.as_deref())?);
+            Ok(())
         }
         Request::Init { dir, robot, ssh, name, platform, distro, force } => {
             let said = init::init(dir, robot, ssh, name.as_deref(), platform.as_deref(), distro, *force)?;

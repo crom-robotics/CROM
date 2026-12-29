@@ -107,10 +107,16 @@ last=$(ls -t "$root"/releases/*/journal 2>/dev/null | head -n 1)
 echo "journal=$([ -n "$last" ] && tail -n 1 "$last")"
 echo "active=$(systemctl --user is-active {target})"
 echo "boot=$(systemctl --user is-enabled {target} 2>/dev/null)"
+made_at=$(sed -n 's/^made_at=//p' "$note")
 for unit in {units}; do
   since=$(systemctl --user show -p ActiveEnterTimestamp --value $unit)
   printf "unit=%s\t%s\t%s\t%s\n" "$unit" "$(systemctl --user is-active $unit)" \
     "$(systemctl --user show -p NRestarts --value $unit)" "${{since:--}}"
+  # Its last crash with a core since the release was made (D-192), as systemd said it.
+  dumped=$(journalctl --user -u "$unit" ${{made_at:+-S @$made_at}} -o short-iso --no-pager 2>/dev/null | grep 'code=dumped' | tail -n 1)
+  if [ -n "$dumped" ]; then
+    printf "crash=%s\t%s\t%s\n" "$unit" "${{dumped%% *}}" "$(echo "$dumped" | sed -n 's/.*status=[0-9]*\/\([A-Z0-9]*\).*/\1/p')"
+  fi
 done
 for r in $(ls "$root/releases" | sort -n); do
   good=no; bad=no; now=no

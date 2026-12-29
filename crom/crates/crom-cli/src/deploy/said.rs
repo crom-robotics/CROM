@@ -91,6 +91,17 @@ pub struct Unit {
     pub restarts: Option<u64>,
     /// Since when it is active.
     pub since: Option<String>,
+    /// Its last crash with a core since the release was made (D-192).
+    pub crash: Option<Crash>,
+}
+
+/// A process that dumped core, as systemd said it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crash {
+    /// When, as the machine says it.
+    pub at: String,
+    /// The signal that ended it (`SEGV`, `ABRT`...).
+    pub signal: String,
 }
 
 /// A release kept on the machine.
@@ -174,7 +185,15 @@ impl Status {
                         state: state.to_string(),
                         restarts: restarts.parse().ok(),
                         since: (since != "-" && !since.is_empty()).then(|| since.to_string()),
+                        crash: None,
                     });
+                }
+                "crash" => {
+                    let f: Vec<&str> = value.split('\t').collect();
+                    let [unit, at, signal] = f[..] else { return Err(format!("status: crash '{value}'")) };
+                    if let Some(u) = s.units.iter_mut().find(|u| u.unit == unit) {
+                        u.crash = Some(Crash { at: at.to_string(), signal: signal.to_string() });
+                    }
                 }
                 "kept" => {
                     let f: Vec<&str> = value.split('\t').collect();
@@ -216,6 +235,14 @@ impl Status {
             let since = u.since.as_deref().unwrap_or("-");
             out.push_str(&format!("  {:<40} {:<10} restarts {restarts}, since {since}\n", u.unit, u.state));
         }
+        for u in &self.units {
+            if let Some(c) = &u.crash {
+                let prefix = format!("{}-", target.strip_suffix(".target").unwrap_or(target));
+                let process = u.unit.strip_prefix(&prefix).unwrap_or(&u.unit);
+                let process = process.strip_suffix(".service").unwrap_or(process);
+                out.push_str(&format!("  ! {}\n", super::cores::crashed(process, &c.signal, &c.at)));
+            }
+        }
         out.push_str("releases:\n");
         for k in &self.kept {
             let mut marks: Vec<&str> = Vec::new();
@@ -242,6 +269,12 @@ impl Status {
                 ("state", text(&u.state)),
                 ("restarts", u.restarts.map_or(Value::Null, |r| Value::Int(r as i64))),
                 ("since", maybe(u.since.as_deref())),
+                (
+                    "crash",
+                    u.crash
+                        .as_ref()
+                        .map_or(Value::Null, |c| Value::obj(vec![("at", text(&c.at)), ("signal", text(&c.signal))])),
+                ),
             ])
         };
         let kept = |k: &Kept| {
@@ -483,7 +516,13 @@ mod tests {
         assert_eq!(s.release, Some(2));
         assert_eq!(
             s.units[1],
-            Unit { unit: "crom-x-driver.service".into(), state: "failed".into(), restarts: Some(3), since: None }
+            Unit {
+                unit: "crom-x-driver.service".into(),
+                state: "failed".into(),
+                restarts: Some(3),
+                since: None,
+                crash: None
+            }
         );
         assert_eq!(s.kept[2], Kept { number: 3, good: false, bad: true, current: false });
         let text = s.text("crom-x.target");
@@ -503,6 +542,23 @@ mod tests {
         assert!(unsigned.contains("signature: none (a release made before releases were signed)"));
         let bad = Status::read("root=/r\nrelease=4\nsignature=invalid\n").unwrap().text("t");
         assert!(bad.contains("signature: NOT VALID: release 4 is not what was signed"));
+    }
+
+    #[test]
+    fn a_process_that_dumped_core_is_said_with_how_to_bring_it() {
+        // D-192: systemd's line of the crash, read by the status script.
+        let said = format!(
+            "{SAID}crash=crom-x-cromd.service\t2026-12-29T19:37:26+01:00\tSEGV\ncrash=crom-x-gone.service\tt\tABRT\n"
+        );
+        let s = Status::read(&said).unwrap();
+        assert_eq!(s.units[0].crash, Some(Crash { at: "2026-12-29T19:37:26+01:00".into(), signal: "SEGV".into() }));
+        assert_eq!(s.units[1].crash, None);
+        let text = s.text("crom-x.target");
+        assert!(
+            text.contains("  ! cromd dumped core (SEGV) at 2026-12-29T19:37:26+01:00: crom deploy core cromd\n"),
+            "{text}"
+        );
+        assert!(Status::read("crash=a\tb\n").is_err());
     }
 
     fn at(done: u64, what: &str) -> Far<'_> {

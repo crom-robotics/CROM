@@ -76,10 +76,11 @@ manager=$(pgrep -u "$(id -u)" -x systemd | head -1)
 if [ -n "$manager" ]; then echo "rtprio=$(awk '/Max realtime priority/ {{print $5}}' /proc/$manager/limits)"; echo "nice=$(awk '/Max nice priority/ {{print $5}}' /proc/$manager/limits)"; fi
 echo "cpus=$(nproc --all)"
 echo "controllers=$(cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers 2>/dev/null)"
-for t in rsync tar bash openssl sha256sum; do if command -v $t >/dev/null; then echo "has_$t=yes"; else echo "has_$t=no"; fi; done
+{cores}for t in rsync tar bash openssl sha256sum; do if command -v $t >/dev/null; then echo "has_$t=yes"; else echo "has_$t=no"; fi; done
 echo done=yes
 "#,
-        root = shell_root(machine)
+        root = shell_root(machine),
+        cores = super::cores::PROBE,
     )
 }
 
@@ -274,6 +275,16 @@ pub fn evaluate(system: &System, machine: &Machine, answers: &str) -> Vec<Check>
                 Level::Warn,
                 "memory limits would be ignored: the memory controller is not delegated to user services".to_string(),
             );
+        }
+    }
+    // Where a crash leaves its core (D-192): asked of a probe that knows; an older one does not.
+    if found.contains_key("core_pattern") {
+        let kept =
+            super::cores::kept(get("core_pattern"), get("core_uses_pid") == "1", get("apport_unpackaged") == "yes");
+        let (level, text) = super::cores::check(&kept);
+        say(level, text);
+        if let Some((level, text)) = super::cores::hard_limit(get("core_hard")) {
+            say(level, text);
         }
     }
     for tool in ["rsync", "tar", "bash"] {

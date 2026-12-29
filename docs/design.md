@@ -14204,7 +14204,7 @@ sizes, times and inodes is outside what CROM protects, see the threat model).
 
 ### 20.14 A crash on the robot leaves its evidence (D-192)
 
-**Status.** Designed (2026-12-29), awaiting fmrico. Not implemented.
+**Status.** Implemented (fmrico 2026-12-29).
 
 **The problem.** On the iCreate 3 (2026-12-29) the `cromd` of the release died of SIGSEGV,
 and systemd started it again, as it should. Nothing was left to find why: the units run
@@ -14216,15 +14216,17 @@ and one that leaves nothing cannot be root-caused.
 
 **Decision.**
 
-1. **Every unit may dump core.** Each unit of a release, `cromd` and every process, gets
-   `LimitCORE=infinity`. CROM's binaries keep their line tables (`debug = 1`), so a core
-   reads with function names and lines.
+1. **Every process may dump core.** The script every unit starts, `cromd` and every process,
+   raises its core limit to the hard one the machine gives (`ulimit -c "$(ulimit -H -c)"`).
+   `LimitCORE=infinity` in the unit was rejected: above the hard limit systemd does not start
+   the unit at all. `crom doctor` warns when that hard limit is 0. CROM's binaries keep their
+   line tables (`debug = 1`), so a core reads with function names and lines.
 2. **Where the core goes is checked, and fixed where the user may.** The pattern is the
    kernel's (`kernel.core_pattern`, set by root). `crom doctor` reads it and says what it
    means:
    - a file name (`core`, or a path relative to the working directory): the core is written
-     in the release's sources directory, where every process starts. It is kept with the
-     release, at most three per process (the sweep of the release takes the older ones);
+     in the release's sources directory, where every process starts, and kept with the
+     release (and removed with it);
    - `systemd-coredump`: `coredumpctl` keeps it;
    - apport: it keeps a core of a program outside its packages only if the user allows it
      (`unpackaged = true` in `~/.config/apport/settings`, the user's own file, no sudo).
@@ -14235,11 +14237,15 @@ and one that leaves nothing cannot be root-caused.
    with the signal and when (systemd's result `core-dump`), and where its core is. `crom
    deploy logs <process>` ends with the same line.
 4. **The core comes to this computer.** `crom deploy core <process> [--to DIR]` brings the
-   newest core of that process, with its binary and every library it had loaded, taken from
-   the release's environment by the list the core itself holds. Then `gdb-multiarch` reads it
-   here, for the robot's processor (`crom deploy core` prints the line to run).
+   newest core of that process, with every file it had loaded, read from the core itself (its
+   `NT_FILE` note), under the same paths (`sysroot/`). Then `gdb-multiarch` reads it here, for
+   the robot's processor (`crom deploy core` prints the line to run). The core is the one
+   near the crash systemd said; a program the unit started (as `ros2 run` starts one) dumps
+   core without such a line, and then it is the newest since the release was made, said as
+   such. What was made there to bring it is taken away, and so is apport's file, which would
+   keep apport from keeping the next crash of the same program.
 
-**Tests.** A unit file has `LimitCORE=infinity`. `crom doctor` reads each kind of pattern
+**Tests.** The scripts of the daemon and of the processes raise the limit. `crom doctor` reads each kind of pattern
 right, and the apport setting is written only when apport is the pattern. `crom deploy status`
 reads systemd's `core-dump` result. On the fake robot, a process that receives SIGSEGV leaves a
 core, `crom deploy status` says so, and `crom deploy core` brings it with its binary, and gdb

@@ -62,6 +62,9 @@ fn preamble(system: &System, what: &str) -> String {
         "#!/bin/bash\n\
          # {what} of system {name}: written by crom deploy.\n\
          set -e\n\
+         # A crash leaves its core, as large as the machine allows (D-192): never above the hard\n\
+         # limit, which would keep it from starting.\n\
+         ulimit -c \"$(ulimit -H -c)\" 2>/dev/null || true\n\
          release=\"$(cd \"$(dirname \"$0\")/..\" && pwd -P)\"\n\
          source \"$release/env/activate.sh\"\n\
          set +u\n\
