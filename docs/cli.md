@@ -957,6 +957,12 @@ the certificate of this computer (`ZENOH_SESSION_CONFIG_URI`) and the `RUST_LOG`
 security`. The prompt says where it points; `exit` gives the terminal back as it was. In
 bash the prompt is changed; other shells get the variables only.
 
+`ros2 topic list` and the other `ros2` commands ask the ROS 2 daemon (`ros2 daemon`) of the
+domain, and one started from another terminal sees another router. `crom shell` and `crom run`
+stop that one when they start, and say so. They also stop the one they started when they end,
+so that each terminal gets a daemon that sees what it sees. `crom env` does the same when it
+prints.
+
 The machines are those `crom deploy` wrote down (`~/.config/crom/routers`), and the
 completion of the shell knows them. Without a machine it reaches the router of this
 computer if one listens, else the last robot deployed to in the domain of the terminal: the

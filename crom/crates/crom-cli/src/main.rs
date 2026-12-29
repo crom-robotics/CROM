@@ -89,7 +89,10 @@ fn run() -> Result<(), String> {
         Command::Shell(machine) => std::process::exit(crom_cli::shell::shell(machine.as_deref())?),
         Command::Run(machine, args) => std::process::exit(crom_cli::shell::run(machine.as_deref(), args)?),
         Command::Env(machine) => {
-            let vars = crom_cli::shell::variables(&crom_cli::shell::reach(machine.as_deref())?)?;
+            let reach = crom_cli::shell::reach(machine.as_deref())?;
+            let vars = crom_cli::shell::variables(&reach)?;
+            // The terminal takes them now: a daemon that sees otherwise would answer it.
+            crom_cli::shell::retire_daemons(&reach, &vars);
             print!("{}", crom_cli::shell::env_text(&vars));
             return Ok(());
         }

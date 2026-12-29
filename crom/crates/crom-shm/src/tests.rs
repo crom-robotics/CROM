@@ -1885,3 +1885,56 @@ fn the_files_of_a_removed_domain_are_not_made_again() {
     drop((made, again));
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+// A shell that waits on its input and runs nothing else: ended, it leaves no child behind.
+fn waiting_shell(script: &str) -> (std::process::Child, crate::Identity) {
+    let child =
+        std::process::Command::new("/bin/sh").args(["-c", script]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let pid = child.id();
+    // Started once its start time reads; it has not run its script necessarily.
+    let identity = crate::Identity::of(pid).unwrap();
+    (child, identity)
+}
+
+#[test]
+fn end_asks_a_process_to_go_and_waits_until_it_is_gone() {
+    let (mut child, identity) = waiting_shell("read x; exit 0");
+    assert!(crate::shutdown::end(identity, std::time::Duration::from_secs(10)).unwrap());
+    assert!(!identity.alive());
+    let status = child.wait().unwrap();
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGTERM));
+}
+
+#[test]
+fn end_leaves_alone_a_process_that_is_not_the_one_asked_for() {
+    let (mut child, identity) = waiting_shell("read x; exit 0");
+    // Its pid, with another start: a process that got the pid of one that ended.
+    let other = crate::Identity { pid: identity.pid, start: identity.start + 1 };
+    assert!(crate::shutdown::end(other, std::time::Duration::from_secs(10)).unwrap());
+    assert!(identity.alive());
+    assert!(child.try_wait().unwrap().is_none());
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    // One that is gone is gone already.
+    let gone = crate::Identity { pid: dead_pid(), start: 1 };
+    assert!(crate::shutdown::end(gone, std::time::Duration::from_secs(10)).unwrap());
+}
+
+#[test]
+fn end_says_when_a_process_did_not_go_in_time() {
+    // It ignores SIGTERM once the trap is set: wait for the script to say so.
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' TERM; echo ready; read x; exit 0"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let identity = crate::Identity::of(child.id()).unwrap();
+    assert!(!crate::shutdown::end(identity, std::time::Duration::from_millis(100)).unwrap());
+    assert!(identity.alive());
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+}

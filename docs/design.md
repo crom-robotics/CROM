@@ -12949,6 +12949,19 @@ secured one without a certificate here, with what to do. `CROM_SHELL` marks the 
 prevents nesting. In bash the prompt is set with an `--rcfile` that loads `~/.bashrc`; other
 shells get the variables only.
 
+**The ROS 2 daemon (2026-12-29).** `ros2 topic list` and the other `ros2` commands ask the
+daemon of ros2cli (`ros2 daemon`), which they tell apart only by domain and RMW. A daemon
+started from another terminal, with no router of the robot or no certificate, answered for
+the shell: RViz saw the robot and `ros2 topic list` did not (found on the iCreate 3). So
+`crom shell` and `crom run` end, before their programs run, the daemons of the user in that
+domain whose variables that decide what they see (all those above but `RUST_LOG`) differ, and
+say so. When they end, they end the ones that differ from what the terminal has, the one the
+shell started included. `crom env` ends the daemons when it prints. The next `ros2` command
+starts a daemon that sees as it does. A daemon is ended with SIGTERM, its identity
+checked with a pidfd held (`crom_shm::shutdown::end`, never another process given its pid),
+and its end waited for in the kernel, at most 2 s. Another user's daemon is never touched:
+its environment cannot be read.
+
 **Why.** Running `rviz2` or `ros2 topic list` on a laptop against a deployed robot needed five
 or six variables typed by hand. A program cannot change the variables of the terminal that
 launched it, so the design follows `pixi shell`: a child shell, a printable environment, and a

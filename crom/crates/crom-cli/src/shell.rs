@@ -54,6 +54,29 @@ pub fn env_text(vars: &[(String, Option<String>)]) -> String {
         .collect()
 }
 
+// The variables that decide what a ROS 2 program sees: all but the one of the shell.
+fn seeing(vars: &[(String, Option<String>)]) -> Vec<(String, Option<String>)> {
+    vars.iter().filter(|(name, _)| name != SHELL_VARIABLE).cloned().collect()
+}
+
+/// Before ROS 2 programs run with `vars`: the ROS 2 daemon of the domain that sees otherwise
+/// is ended (`ros2 topic list` would ask it), and the next `ros2` command starts one that sees
+/// as they do. Says so when it ended one.
+pub fn retire_daemons(reach: &Reach, vars: &[(String, Option<String>)]) {
+    let ended = routers::retire_ros2_daemons(routers::reach_domain(reach), &seeing(vars));
+    if ended > 0 {
+        eprintln!(
+            "crom: stopped the ROS 2 daemon that saw another router; the next ros2 command starts one that sees {}",
+            routers::reach_name(reach)
+        );
+    }
+}
+
+// After them: the daemon they started sees what they saw, not what this terminal sees.
+fn retire_daemons_after(reach: &Reach, vars: &[(String, Option<String>)]) {
+    routers::retire_ros2_daemons(routers::reach_domain(reach), &routers::as_now(&seeing(vars)));
+}
+
 fn apply(command: &mut Command, vars: &[(String, Option<String>)]) {
     for (name, value) in vars {
         match value {
@@ -76,11 +99,15 @@ pub fn describe(reach: &Reach, vars: &[(String, Option<String>)]) -> String {
 /// `crom run`: runs `args` seeing what `machine` reaches; its exit code.
 pub fn run(machine: Option<&str>, args: &[String]) -> Result<i32, String> {
     let (program, rest) = args.split_first().ok_or("run: what to run comes after --")?;
-    let vars = variables(&reach(machine)?)?;
+    let reach = reach(machine)?;
+    let vars = variables(&reach)?;
     let mut command = Command::new(program);
     command.args(rest);
     apply(&mut command, &vars);
-    let status = command.status().map_err(|e| format!("run: cannot run {program}: {e}"))?;
+    retire_daemons(&reach, &vars);
+    let status = command.status();
+    retire_daemons_after(&reach, &vars);
+    let status = status.map_err(|e| format!("run: cannot run {program}: {e}"))?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -109,7 +136,9 @@ pub fn shell(machine: Option<&str>) -> Result<i32, String> {
         command.arg("--rcfile").arg(rc).arg("-i");
     }
     eprintln!("crom shell: {}; exit to leave", describe(&reach, &vars));
+    retire_daemons(&reach, &vars);
     let status = command.status();
+    retire_daemons_after(&reach, &vars);
     if let Some(rc) = &rc {
         let _ = std::fs::remove_file(rc);
     }

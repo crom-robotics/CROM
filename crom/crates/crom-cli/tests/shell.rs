@@ -40,7 +40,7 @@ impl Home {
             .args(args)
             .env("CROM_ROUTERS_FILE", self.0.join("routers"))
             .env("CROM_SECURITY_DIR", self.0.join("security"))
-            .env("ROS_DOMAIN_ID", "0")
+            .env("ROS_DOMAIN_ID", "210")
             .env_remove("ZENOH_SESSION_CONFIG_URI")
             .env_remove("RUST_LOG")
             .env_remove("CROM_SHELL")
@@ -59,7 +59,8 @@ fn text(o: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
-const ROUTERS: &str = "0 tcp/10.0.0.1:7447 kobuki\n5 tls/10.0.0.9:7447 icreate3\n";
+// Domains no ROS 2 daemon of the machine has: the tests end those that see otherwise.
+const ROUTERS: &str = "210 tcp/10.0.0.1:7447 kobuki\n215 tls/10.0.0.9:7447 icreate3\n";
 
 #[test]
 fn env_says_the_variables_of_the_robot_asked_for() {
@@ -67,7 +68,7 @@ fn env_says_the_variables_of_the_robot_asked_for() {
     let out = home.crom(&["env", "icreate3"]);
     let said = text(&out);
     assert!(out.status.success(), "{said}");
-    assert!(said.contains("export ROS_DOMAIN_ID='5'\n"), "its own domain: {said}");
+    assert!(said.contains("export ROS_DOMAIN_ID='215'\n"), "its own domain: {said}");
     assert!(said.contains("export RMW_IMPLEMENTATION='rmw_zenoh_cpp'\n"), "{said}");
     assert!(
         said.contains("export ZENOH_CONFIG_OVERRIDE='connect/endpoints=[\"tls/10.0.0.9:7447\"];mode=\"client\"'\n"),
@@ -115,7 +116,7 @@ fn run_runs_one_command_seeing_the_robot_and_gives_its_code() {
     let home = Home::new("run", ROUTERS, true);
     let out = home.crom(&["run", "icreate3", "--", "sh", "-c", "echo $ROS_DOMAIN_ID $CROM_SHELL; exit 3"]);
     assert_eq!(out.status.code(), Some(3));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "5 icreate3\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "215 icreate3\n");
     let out = home.crom(&["run", "--", "true"]);
     assert!(out.status.success(), "{}", text(&out));
     let out = home.crom(&["run", "icreate3", "--", "no-such-program-here"]);
@@ -139,4 +140,41 @@ fn the_arguments_of_run_and_the_lines_of_env_read_right() {
     assert_eq!(lines, "export A='it'\\''s'\nunset B\n");
     let out = Command::new("bash").arg("-c").arg(format!("{lines}printf %s \"$A\"")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "it's");
+}
+
+// A process with the command line of a ROS 2 daemon of `domain` and `env`, once it runs.
+fn ros2_daemon(domain: &str, env: &[(&str, &str)]) -> std::process::Child {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "echo ready; read x; exit 0", "ros2cli.daemon.daemonize", "--ros-domain-id", domain])
+        .env_clear()
+        .envs(env.iter().copied())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    child
+}
+
+#[test]
+fn a_ros2_daemon_that_sees_another_router_is_ended_before_and_after() {
+    let home = Home::new("daemon", "216 tcp/10.0.0.2:7447 tb\n", false);
+    let robot = "connect/endpoints=[\"tcp/10.0.0.2:7447\"];mode=\"client\"";
+    let sees_robot =
+        [("ROS_DOMAIN_ID", "216"), ("RMW_IMPLEMENTATION", "rmw_zenoh_cpp"), ("ZENOH_CONFIG_OVERRIDE", robot)];
+    // Started from another terminal: it would answer ros2 topic list for no robot.
+    let mut stale = ros2_daemon("216", &[("ROS_DOMAIN_ID", "216"), ("RMW_IMPLEMENTATION", "rmw_zenoh_cpp")]);
+    let out = home.crom(&["run", "tb", "--", "true"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("stopped the ROS 2 daemon that saw another router"), "{}", text(&out));
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&stale.wait().unwrap()), Some(15));
+    // One that sees the robot is kept while the command runs, and ended after it: this
+    // terminal (domain 210, no robot) would ask it next.
+    let mut seeing = ros2_daemon("216", &sees_robot);
+    let out = home.crom(&["run", "tb", "--", "sh", "-c", "kill -0 $0 && echo kept", &seeing.id().to_string()]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout) == "kept\n", "{}", text(&out));
+    assert!(!text(&out).contains("stopped"), "{}", text(&out));
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&seeing.wait().unwrap()), Some(15));
 }

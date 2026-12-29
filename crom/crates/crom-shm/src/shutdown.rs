@@ -128,6 +128,33 @@ pub fn ask(pid: u32, now: bool) -> std::io::Result<()> {
     crate::sys::kill(pid, signal)
 }
 
+/// Asks `process` to end (SIGTERM) and waits up to `within` until it is gone, as the kernel
+/// tells (a pidfd), never by looking again and again. `Ok(true)`: it is gone, or it was not
+/// `process` any more (ended, its pid given to another), which is left alone. `Ok(false)`:
+/// still running at the limit, or asked on a system without pidfds, where it is not waited for.
+pub fn end(process: crate::Identity, within: Duration) -> std::io::Result<bool> {
+    // With the pidfd held its pid goes to no other process: the one checked is the one asked.
+    let pidfd = crate::sys::pidfd_open(process.pid);
+    if !process.alive() {
+        return Ok(true);
+    }
+    match ask(process.pid, false) {
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(true),
+        other => other?,
+    }
+    let Some(pidfd) = pidfd else { return Ok(false) };
+    let deadline = crate::proc::monotonic_ns().saturating_add(u64::try_from(within.as_nanos()).unwrap_or(u64::MAX));
+    loop {
+        let left = deadline.saturating_sub(crate::proc::monotonic_ns()).div_ceil(1_000_000);
+        let mut fds = [libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&pidfd), events: libc::POLLIN, revents: 0 }];
+        match crate::sys::poll(&mut fds, i32::try_from(left).unwrap_or(i32::MAX)) {
+            Ok(ready) => return Ok(ready > 0),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Ends every process of the group `pgid` at once (SIGKILL): a command and whatever it
 /// started. A group that is gone already is not an error.
 pub fn kill_group(pgid: u32) -> std::io::Result<()> {

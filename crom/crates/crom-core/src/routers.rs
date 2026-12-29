@@ -168,6 +168,80 @@ pub fn environment(
     Ok(out)
 }
 
+// What the command line of a ROS 2 daemon (`ros2 daemon`, of ros2cli) has.
+const ROS2_DAEMON: &[u8] = b"ros2cli.daemon.daemonize";
+
+/// The domain of a ROS 2 daemon, from its command line (`/proc/<pid>/cmdline`: words ended
+/// by NUL); `None` for any other process.
+#[must_use]
+pub fn ros2_daemon_domain(cmdline: &[u8]) -> Option<u32> {
+    let words: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
+    if !words.iter().any(|w| w.windows(ROS2_DAEMON.len()).any(|part| part == ROS2_DAEMON)) {
+        return None;
+    }
+    let at = words.iter().position(|w| *w == b"--ros-domain-id")?;
+    std::str::from_utf8(words.get(at + 1)?).ok()?.parse().ok()
+}
+
+// The value of `name` in an environment as `/proc/<pid>/environ` has it: `NAME=value` ended by NUL.
+fn environ_value(environ: &[u8], name: &str) -> Option<String> {
+    environ.split(|b| *b == 0).find_map(|entry| {
+        entry.strip_prefix(name.as_bytes())?.strip_prefix(b"=").map(|v| String::from_utf8_lossy(v).into_owned())
+    })
+}
+
+/// Whether a process with `environ` sees what `wanted` (the variables of [`environment`])
+/// says: each variable that decides what a ROS 2 program sees has the same value, or is
+/// missing where `wanted` removes it. `RUST_LOG` does not decide it.
+#[must_use]
+pub fn sees_as(environ: &[u8], wanted: &[(String, Option<String>)]) -> bool {
+    wanted
+        .iter()
+        .filter(|(name, _)| name != "RUST_LOG")
+        .all(|(name, value)| environ_value(environ, name).as_deref() == value.as_deref())
+}
+
+/// The variables of `wanted` as this process has them now: what a terminal goes back to.
+#[must_use]
+pub fn as_now(wanted: &[(String, Option<String>)]) -> Vec<(String, Option<String>)> {
+    wanted.iter().map(|(name, _)| (name.clone(), std::env::var(name).ok())).collect()
+}
+
+/// Ends the ROS 2 daemons of this user in `domain` that see otherwise than `wanted`, and
+/// says how many. `ros2 topic list` asks the daemon of its domain and RMW, so one started
+/// from another terminal answers for another router; the next `ros2` command starts one
+/// that sees as it does (D-97). Another user's daemon is left alone: its environment
+/// cannot be read.
+pub fn retire_ros2_daemons(domain: u32, wanted: &[(String, Option<String>)]) -> usize {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return 0 };
+    let mut ended = 0;
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
+        if ros2_daemon_domain(&cmdline) != Some(domain) {
+            continue;
+        }
+        let Some(process) = crom_shm::Identity::of(pid) else { continue };
+        let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else { continue };
+        if sees_as(&environ, wanted) {
+            continue;
+        }
+        if crom_shm::shutdown::end(process, std::time::Duration::from_secs(2)).is_ok_and(|gone| gone) {
+            ended += 1;
+        }
+    }
+    ended
+}
+
+/// The domain of what `reach` reaches.
+#[must_use]
+pub fn reach_domain(reach: &Reach) -> u32 {
+    match reach {
+        Reach::Local { domain } => *domain,
+        Reach::Machine(r) => r.domain,
+    }
+}
+
 /// How a terminal names what it reaches: the machine, or `local`.
 pub fn reach_name(reach: &Reach) -> String {
     match reach {
@@ -179,6 +253,62 @@ pub fn reach_name(reach: &Reach) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_domain_of_a_ros2_daemon_is_read_from_its_command_line() {
+        let daemon = b"/usr/bin/python3\0-c\0from ros2cli.daemon.daemonize import main; main()\0--name\0ros2-daemon\0\
+                       --ros-domain-id\x0042\0--rmw-implementation\0rmw_zenoh_cpp\0";
+        assert_eq!(ros2_daemon_domain(daemon), Some(42));
+        assert_eq!(ros2_daemon_domain(b"/usr/bin/python3\0x.py\0--ros-domain-id\x0042\0"), None);
+        assert_eq!(ros2_daemon_domain(b"ros2cli.daemon.daemonize\0--name\0d\0"), None);
+        assert_eq!(ros2_daemon_domain(b"ros2cli.daemon.daemonize\0--ros-domain-id\0"), None);
+        assert_eq!(ros2_daemon_domain(b"ros2cli.daemon.daemonize\0--ros-domain-id\0x\0"), None);
+        assert_eq!(ros2_daemon_domain(b""), None);
+    }
+
+    #[test]
+    fn a_process_sees_as_wanted_only_with_the_same_variables() {
+        let wanted = vec![
+            ("ROS_DOMAIN_ID".to_string(), Some("0".to_string())),
+            ("ZENOH_CONFIG_OVERRIDE".to_string(), Some("connect/endpoints=[\"tls/r:7447\"]".to_string())),
+            ("ZENOH_SESSION_CONFIG_URI".to_string(), None),
+            ("RUST_LOG".to_string(), Some("warn".to_string())),
+        ];
+        let same = b"HOME=/h\0ROS_DOMAIN_ID=0\0ZENOH_CONFIG_OVERRIDE=connect/endpoints=[\"tls/r:7447\"]\0";
+        assert!(sees_as(same, &wanted), "RUST_LOG does not decide it");
+        // Another router, none, one where none is wanted, a name that only starts the same.
+        assert!(!sees_as(b"ROS_DOMAIN_ID=0\0ZENOH_CONFIG_OVERRIDE=x\0", &wanted));
+        assert!(!sees_as(b"ROS_DOMAIN_ID=0\0", &wanted));
+        let extra =
+            b"ROS_DOMAIN_ID=0\0ZENOH_CONFIG_OVERRIDE=connect/endpoints=[\"tls/r:7447\"]\0ZENOH_SESSION_CONFIG_URI=/c\0";
+        assert!(!sees_as(extra, &wanted));
+        assert!(!sees_as(b"ROS_DOMAIN_ID=0\0ZENOH_CONFIG_OVERRIDE2=connect/endpoints=[\"tls/r:7447\"]\0", &wanted));
+        assert!(sees_as(b"", &[]));
+    }
+
+    #[test]
+    fn as_now_takes_the_values_of_this_process() {
+        std::env::set_var("CROM_ROUTERS_TEST_SET", "here");
+        std::env::remove_var("CROM_ROUTERS_TEST_UNSET");
+        let wanted = vec![
+            ("CROM_ROUTERS_TEST_SET".to_string(), None),
+            ("CROM_ROUTERS_TEST_UNSET".to_string(), Some("x".to_string())),
+        ];
+        assert_eq!(
+            as_now(&wanted),
+            [
+                ("CROM_ROUTERS_TEST_SET".to_string(), Some("here".to_string())),
+                ("CROM_ROUTERS_TEST_UNSET".to_string(), None)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_domain_of_a_reach() {
+        assert_eq!(reach_domain(&Reach::Local { domain: 3 }), 3);
+        let robot = KnownRouter { domain: 9, endpoint: "tls/r:7447".into(), machine: "r".into() };
+        assert_eq!(reach_domain(&Reach::Machine(robot)), 9);
+    }
 
     #[test]
     fn lines_that_do_not_read_are_left_out() {
