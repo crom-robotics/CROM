@@ -937,13 +937,16 @@ fn a_reservation_refused_leaves_the_file_as_it_was() {
     let path = dir.path().join("f");
     let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
-    // More than the file system holds: refused at once (a tmpfs without a size has no limit to pass).
+    // More than the file system holds (a tmpfs without a size has no limit to pass), or than a
+    // file offset of a 32-bit system can say: refused at once, either way.
     let len = 1u64 << 50;
-    if !crate::sys::free_bytes(&file).is_some_and(|free| free > 0 && free < len) {
+    let fits = libc::off_t::try_from(len).is_ok();
+    if fits && !crate::sys::free_bytes(&file).is_some_and(|free| free > 0 && free < len) {
         return;
     }
     let refused = crate::map::reserve(&file, len).unwrap_err();
-    assert!(refused.to_string().contains("no room in shared memory"), "{refused}");
+    let why = if fits { "no room in shared memory" } else { "segment too large" };
+    assert!(refused.to_string().contains(why), "{refused}");
     assert_eq!(file.metadata().unwrap().len(), 0);
     crate::map::reserve(&file, 4096).unwrap();
     assert_eq!(file.metadata().unwrap().len(), 4096);
