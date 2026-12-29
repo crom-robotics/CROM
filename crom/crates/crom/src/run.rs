@@ -4730,6 +4730,10 @@ impl<'a> Sequence<'a> {
                         }
                     }
                     drop(watch);
+                    // Asked in this cycle: it is the last, no period after it is skipped.
+                    if stop {
+                        whole.stop();
+                    }
                     whole.end(&mut ());
                     // What a stage was asked for and waits for its `at_most` wakes the sequence.
                     whole.wake_for_waited = stages
@@ -4742,8 +4746,6 @@ impl<'a> Sequence<'a> {
                         && stages.iter().any(|(_, s)| s.cycle().drives && s.cycle().state == State::Finalized);
                     if finalized {
                         whole.finish(Stop::Finalized);
-                    } else if stop {
-                        whole.stop();
                     }
                 }
                 Begin::Rest => {
@@ -4868,12 +4870,12 @@ impl<S: Source> Component<S> {
                     let ctx =
                         Ctx { tick, period: schedule.period, stop: Cell::new(false), trace: cycle.trace.as_ref() };
                     let result = on_event(Event::Step(&ctx), &mut ports);
-                    let stop = ctx.stop.get();
-                    cycle.end(&mut ports);
-                    result?;
-                    if stop {
+                    // Asked in this cycle: it is the last, no period after it is skipped.
+                    if ctx.stop.get() && result.is_ok() {
                         cycle.stop();
                     }
+                    cycle.end(&mut ports);
+                    result?;
                 }
                 Begin::Transition(transition) => {
                     // `crom::refuse` refuses it; any other error is a failure, which ends the run.
@@ -4905,12 +4907,12 @@ impl Cycle {
                     self.open_triggers(true);
                     let result = step(&ctx, ports);
                     self.open_triggers(false);
-                    let stop = ctx.stop.get();
-                    self.end(ports);
-                    result?;
-                    if stop {
+                    // Asked in this cycle: it is the last, no period after it is skipped.
+                    if ctx.stop.get() && result.is_ok() {
                         self.stop();
                     }
+                    self.end(ports);
+                    result?;
                 }
                 Begin::Transition(transition) => {
                     // `crom::refuse` refuses it; any other error is a failure (9.6).

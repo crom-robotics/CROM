@@ -287,6 +287,11 @@ struct Sample {
     start: u64,
     end: u64,
     crom_late: u64,
+    // The start of the second step, and CROM's lateness of it (0, 0: not known).
+    act_start: u64,
+    act_late: u64,
+    // Its step asked for it to be the last.
+    last: bool,
     // CROM's counts of the whole chain before this cycle.
     misses_before: u64,
     skipped_before: u64,
@@ -441,6 +446,9 @@ fn cycler(a: &Value, log: &mut Log) -> Result<(), String> {
                     start,
                     end: 0,
                     crom_late: u64::try_from(ctx.late().as_nanos()).unwrap_or(u64::MAX),
+                    act_start: 0,
+                    act_late: 0,
+                    last: false,
                     misses_before: ctx.deadline_misses(),
                     skipped_before: ctx.skipped(),
                     cpu,
@@ -504,6 +512,9 @@ fn cycler(a: &Value, log: &mut Log) -> Result<(), String> {
             let end = now_ns();
             if let Some(x) = s.samples.last_mut().filter(|x| x.end == 0) {
                 x.end = end;
+                x.act_start = from;
+                x.act_late = u64::try_from(ctx.late().as_nanos()).unwrap_or(u64::MAX);
+                x.last = last;
             }
             f2.cycles.store(s.samples.len() as u64, Ordering::Relaxed);
             f2.written.store(s.written, Ordering::Relaxed);
@@ -770,6 +781,8 @@ struct Analysis {
     late_sure: u64,
     late_band: u64,
     skipped: u64,
+    // Periods our stamps cannot tell dropped or not (counted in `skipped`).
+    skipped_undecided: u64,
     // Cycles we found late that CROM did not count, and the other way round.
     ours_only: u64,
     crom_only: u64,
@@ -795,18 +808,25 @@ struct Analysis {
 // Our scheduled instants: drift-free from `t0`, whole periods that went by dropped (8.2).
 // With `follow` (ordinary threads), where CROM's instant is whole periods after ours, CROM
 // ended the cycle before later than our stamp (preempted after the step) and dropped them:
-// we follow, and count it. Per cycle: late, done after its instant, skipped, followed.
-fn grid(samples: &[Sample], period: u64, t0: u64, follow: bool, band: u64) -> Vec<(i64, i64, u64, bool)> {
+// we follow, and count it. Per cycle: late, done after its instant, skipped, followed, and
+// the periods of those our stamps cannot decide.
+fn grid(samples: &[Sample], period: u64, t0: u64, follow: bool, band: u64) -> Vec<(i64, i64, u64, bool, u64)> {
+    let most = ceilings(samples, period);
     let mut g = t0;
     let mut out = Vec::with_capacity(samples.len());
-    for s in samples {
+    for (k, s) in samples.iter().enumerate() {
         let mut late = s.start as i64 - g as i64;
         let mut followed = false;
         let mut skipped = 0;
-        let ahead = late - s.crom_late as i64;
+        let mut undecided = 0;
         // What is left over whole periods is the wait from CROM's start to the step.
-        let n = (ahead + band as i64).max(0) as u64 / period;
+        let n = (most[k] - g as i64 + band as i64).max(0) as u64 / period;
         if follow && n >= 1 {
+            // At least its stage's start minus its lateness, each stage starting after our
+            // stamp before it: where an earlier instant also fits, the stamps cannot tell.
+            let least = floor(s, k.checked_sub(1).map(|j| &samples[j])) - band as i64;
+            let fits = ((g + n * period) as i64 - least.max(g as i64)).max(0) as u64 / period;
+            undecided = fits.min(n);
             g += n * period;
             skipped += n;
             late -= (n * period) as i64;
@@ -814,15 +834,44 @@ fn grid(samples: &[Sample], period: u64, t0: u64, follow: bool, band: u64) -> Ve
         }
         let took = s.end as i64 - g as i64;
         let mut next = g + period;
-        if s.end >= next {
+        // After the cycle asked to be the last no instant comes: none is skipped.
+        if !s.last && s.end >= next {
             let n = (s.end - next) / period;
             skipped += n;
             next += n * period;
         }
-        out.push((late, took, skipped, followed));
+        out.push((late, took, skipped, followed, undecided));
         g = next;
     }
     out
+}
+
+// The latest CROM's instant of each cycle can be: its stages' starts minus their lateness,
+// each before our stamp in it; a later cycle's instant is a period further at least.
+fn ceilings(samples: &[Sample], period: u64) -> Vec<i64> {
+    let mut most: Vec<i64> = samples.iter().map(ceiling).collect();
+    for k in (0..most.len().saturating_sub(1)).rev() {
+        most[k] = most[k].min(most[k + 1].saturating_sub(period as i64));
+    }
+    most
+}
+
+// The latest CROM's instant of a cycle can be by its own stamps.
+fn ceiling(s: &Sample) -> i64 {
+    let sense = s.start as i64 - s.crom_late as i64;
+    if s.act_start == 0 {
+        sense
+    } else {
+        sense.min(s.act_start as i64 - s.act_late as i64)
+    }
+}
+
+// The earliest: the first stage started after the cycle before ended, the second after our
+// stamp in the first.
+fn floor(s: &Sample, before: Option<&Sample>) -> i64 {
+    let after_first = if s.act_start == 0 { i64::MIN } else { s.start as i64 - s.act_late as i64 };
+    let after_before = before.map_or(i64::MIN, |b| b.end as i64 - s.crom_late as i64);
+    after_first.max(after_before)
 }
 
 fn analyze(
@@ -871,12 +920,17 @@ fn analyze(
         folded.sort_unstable();
         let median = folded[folded.len() / 2];
         let shift = folded.iter().copied().find(|f| *f >= median - band as i64).unwrap_or(median);
-        t0 = (c0 + shift) as u64;
+        // The first instant is never after what the stamps allow (its step may come over a
+        // period after CROM began the cycle): the latest instant of the phase within them.
+        let most = ceilings(&samples, period)[0] + band as i64;
+        let first = c0 + shift;
+        t0 = (first - ((first - most).max(0) as u64).div_ceil(period) as i64 * p) as u64;
     }
     let ours = grid(&samples, period, t0, !strict, band);
     let (mut sum, mut sum2) = (0f64, 0f64);
-    for (k, (s, &(late, took, skipped, followed))) in samples.iter().zip(&ours).enumerate() {
+    for (k, (s, &(late, took, skipped, followed, undecided))) in samples.iter().zip(&ours).enumerate() {
         a.followed += u64::from(followed);
+        a.skipped_undecided += undecided;
         let next = samples.get(k + 1);
         // What CROM counted in this cycle: told to the next step, or in the end.
         let crom_missed = next.map_or(crom_late_total, |n| n.misses_before).saturating_sub(s.misses_before) > 0;
@@ -964,6 +1018,7 @@ impl Analysis {
             ("late_sure", int(self.late_sure)),
             ("late_band", int(self.late_band)),
             ("skipped", int(self.skipped)),
+            ("skipped_undecided", int(self.skipped_undecided)),
             ("ours_only", int(self.ours_only)),
             ("crom_only", int(self.crom_only)),
             ("crom_after_step", int(self.crom_after_step)),
@@ -1379,10 +1434,13 @@ fn judge_truth(scn: &mut Scn, label: &str, m: &Value, rt: bool, kernel: Option<&
         ),
     );
     let (sk, csk, told) = (u64_of(m, "skipped"), u64_of(m, "crom_skipped"), u64_of(m, "crom_skipped_told"));
+    // Undecided: both stages of a cycle reached their steps over a period after CROM began
+    // them, so our stamps admit the instant a period earlier too (not dropped).
+    let undecided = u64_of(m, "skipped_undecided");
     scn.check(
         &format!("{label}: CROM's skipped cycles are the ones measured"),
-        sk == csk && told == csk,
-        format!("CROM {csk} (told cycle by cycle {told}), measured {sk}"),
+        (sk.saturating_sub(undecided)..=sk).contains(&csk) && told == csk,
+        format!("CROM {csk} (told cycle by cycle {told}), measured {sk} ({undecided} of them undecided by our stamps)"),
     );
 }
 
@@ -2034,7 +2092,7 @@ mod tests {
     use super::*;
 
     fn cycle(start: u64, end: u64, misses: u64) -> Sample {
-        Sample { start, end, crom_late: 0, misses_before: misses, skipped_before: 0, cpu: 0 }
+        Sample { start, end, misses_before: misses, ..Sample::default() }
     }
 
     #[test]
@@ -2072,6 +2130,129 @@ mod tests {
         let a = analyze(&s, p, p, 1, 2, BAND_NS, true);
         assert_eq!(a.skipped, 2);
         assert_eq!(a.late_sure, 1);
+    }
+
+    #[test]
+    fn a_first_cycle_that_reached_its_step_late_keeps_the_phase_of_crom() {
+        // nonrt_under_load, seed 1: CROM began cycle 0 115.9 us late, its step came 900 us
+        // later (CROM's took 1103 us, late); the next cycles start ~80 us after their instant.
+        let (p, t) = (1_000_000u64, 50_000_000u64);
+        let at = |k: u64, crom_late: u64, gap: u64, work: u64, misses: u64, skipped: u64| Sample {
+            start: t + k * p + crom_late + gap,
+            end: t + k * p + crom_late + gap + work,
+            crom_late,
+            misses_before: misses,
+            skipped_before: skipped,
+            ..Sample::default()
+        };
+        let mut s = vec![at(0, 115_900, 900_000, 93_000, 0, 0)];
+        s.extend((1..20).map(|k| at(k, 64_000, 20_000, 90_000, 1, 0)));
+        // Cycle 20 ends 2.2 periods after its instant: CROM drops one and starts cycle 22 at once.
+        s.push(at(20, 64_000, 20_000, 2_116_000, 1, 0));
+        s.push(at(22, 205_000, 20_000, 90_000, 2, 1));
+        s.extend((23..40).map(|k| at(k, 64_000, 20_000, 90_000, 2, 1)));
+        let a = analyze(&s, p, p, 2, 1, BAND_NS, false);
+        assert_eq!((a.skipped, a.crom_skipped_told), (1, 1), "{:?}", a.disagreements);
+        assert_eq!((a.crom_started_later, a.followed), (0, 0), "{:?}", a.disagreements);
+        assert_eq!((a.late_sure, a.crom_late, a.ours_only), (2, 2, 0), "{:?}", a.disagreements);
+    }
+
+    // A cycle of a 2 ms schedule whose instant is `i`: CROM begins its stages `late` and
+    // `late + 150 us` after it, our steps stamp `wait` and `act_wait` after those.
+    fn on(i: u64, late: u64, wait: u64, act_wait: u64, misses: u64, skipped: u64) -> Sample {
+        let start = i + late + wait;
+        let act_start = i + late + wait + 150_000 + act_wait;
+        Sample {
+            start,
+            end: act_start + 50_000,
+            crom_late: late,
+            act_start,
+            act_late: act_start - act_wait - i,
+            misses_before: misses,
+            skipped_before: skipped,
+            ..Sample::default()
+        }
+    }
+
+    #[test]
+    fn a_step_preempted_a_period_after_crom_began_its_cycle_is_no_period_dropped() {
+        // nonrt_under_load, 500 Hz: the first step of cycle 10 came 2 ms after CROM began
+        // it (CROM dropped nothing); its second step came at once.
+        let (p, t) = (2_000_000u64, 50_000_000u64);
+        let mut s: Vec<Sample> = (0..10).map(|k| on(t + k * p, 60_000, 20_000, 10_000, 0, 0)).collect();
+        s.push(on(t + 10 * p, 60_000, 2_000_000, 10_000, 0, 0));
+        s.push(on(t + 11 * p, 300_000, 20_000, 10_000, 1, 0));
+        s.extend((12..20).map(|k| on(t + k * p, 60_000, 20_000, 10_000, 1, 0)));
+        let a = analyze(&s, p, p, 1, 0, BAND_NS, false);
+        assert_eq!((a.skipped, a.skipped_undecided, a.followed), (0, 0, 0), "{:?}", a.disagreements);
+        assert_eq!(a.crom_started_later, 0, "{:?}", a.disagreements);
+        // In the last cycle no later one bounds it: the second step bounds it alone.
+        let mut last: Vec<Sample> = s[..10].to_vec();
+        last.push(on(t + 10 * p, 60_000, 2_000_000, 10_000, 0, 0));
+        let a = analyze(&last, p, p, 1, 0, BAND_NS, false);
+        assert_eq!((a.skipped, a.skipped_undecided, a.followed), (0, 0, 0), "{:?}", a.disagreements);
+    }
+
+    #[test]
+    fn a_period_crom_dropped_after_our_stamp_is_followed_and_decided() {
+        // Cycle 9 ends 3.9 ms after its instant by our stamp; CROM ended it after 4 ms and
+        // dropped the instant of cycle 11: cycle 10 starts at that of cycle 12.
+        let (p, t) = (2_000_000u64, 50_000_000u64);
+        let mut s: Vec<Sample> = (0..9).map(|k| on(t + k * p, 60_000, 20_000, 10_000, 0, 0)).collect();
+        let mut slow = on(t + 9 * p, 60_000, 20_000, 10_000, 0, 0);
+        slow.end = t + 9 * p + 3_900_000;
+        s.push(slow);
+        s.push(on(t + 11 * p, 150_000, 20_000, 10_000, 1, 1));
+        s.extend((12..20).map(|k| on(t + k * p, 60_000, 20_000, 10_000, 1, 1)));
+        let a = analyze(&s, p, p, 1, 1, BAND_NS, false);
+        assert_eq!((a.skipped, a.skipped_undecided, a.followed), (1, 0, 1), "{:?}", a.disagreements);
+        assert_eq!(a.crom_skipped_told, 1);
+    }
+
+    #[test]
+    fn a_first_step_that_came_over_a_period_after_crom_began_keeps_the_phase_of_crom() {
+        // nonrt_under_load, seed 1, 1000 Hz: CROM began cycle 0 98 us late and its first step
+        // came 1.18 ms later (the second stage, 1.36 ms late, bounds it); cycle 20 ends 2.2 ms
+        // after its instant: CROM drops the instant of cycle 21.
+        let (p, t) = (1_000_000u64, 50_000_000u64);
+        let mut s = vec![on(t, 98_000, 1_180_000, 10_000, 0, 0)];
+        s.extend((1..20).map(|k| on(t + k * p, 64_000, 20_000, 10_000, 1, 0)));
+        let mut slow = on(t + 20 * p, 64_000, 20_000, 10_000, 1, 0);
+        slow.end = t + 20 * p + 2_200_000;
+        s.push(slow);
+        s.push(on(t + 22 * p, 205_000, 20_000, 10_000, 2, 1));
+        s.extend((23..40).map(|k| on(t + k * p, 64_000, 20_000, 10_000, 2, 1)));
+        let a = analyze(&s, p, p, 2, 1, BAND_NS, false);
+        assert_eq!((a.skipped, a.skipped_undecided, a.crom_skipped_told), (1, 0, 1), "{:?}", a.disagreements);
+        assert_eq!((a.crom_started_later, a.followed), (0, 0), "{:?}", a.disagreements);
+    }
+
+    #[test]
+    fn no_period_is_skipped_after_the_cycle_that_asked_to_be_the_last() {
+        // nonrt_under_load, 500 Hz: the last cycle ended 7.99 ms after its instant; CROM
+        // counted the periods after it until it stopped counting them after the last cycle.
+        let (p, t) = (2_000_000u64, 50_000_000u64);
+        let mut s: Vec<Sample> = (0..10).map(|k| on(t + k * p, 60_000, 20_000, 10_000, 0, 0)).collect();
+        let mut last = on(t + 10 * p, 60_000, 20_000, 10_000, 0, 0);
+        last.end = t + 10 * p + 7_989_000;
+        last.last = true;
+        s.push(last);
+        let a = analyze(&s, p, p, 1, 0, BAND_NS, false);
+        assert_eq!((a.skipped, a.crom_late, a.late_sure), (0, 1, 1), "{:?}", a.disagreements);
+        // A cycle that is not the last drops the instants that went by.
+        s[10].last = false;
+        assert_eq!(analyze(&s, p, p, 1, 2, BAND_NS, false).skipped, 2);
+    }
+
+    #[test]
+    fn a_last_cycle_whose_two_steps_came_a_period_late_is_undecided() {
+        // Both steps of the last cycle came over a period after CROM began them: nothing
+        // after it says whether CROM dropped an instant before it.
+        let (p, t) = (2_000_000u64, 50_000_000u64);
+        let mut s: Vec<Sample> = (0..10).map(|k| on(t + k * p, 60_000, 20_000, 10_000, 0, 0)).collect();
+        s.push(on(t + 10 * p, 60_000, 2_000_000, 2_000_000, 0, 0));
+        let a = analyze(&s, p, p, 0, 0, BAND_NS, false);
+        assert_eq!((a.skipped, a.skipped_undecided, a.followed), (1, 1, 1), "{:?}", a.disagreements);
     }
 
     #[test]
