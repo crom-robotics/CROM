@@ -139,6 +139,8 @@ if(BUILD_TESTING)
     # The stress bench (minutes of scenarios) runs on its own, as cargo test -p crom-stress.
     COMMAND ${CROM_CARGO_ENV} ${CARGO_EXECUTABLE} test --no-fail-fast --release --workspace --exclude crom-stress ${CROM_CARGO_ARGS}
       --target-dir ${CROM_CARGO_TARGET_DIR}
+    # The C library this build made, for the C program test (not built again there).
+    ENV CROM_C_LIBRARY_DIR=${CROM_CARGO_OUT}
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     TIMEOUT 900
   )

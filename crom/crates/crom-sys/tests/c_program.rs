@@ -18,12 +18,19 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-// Directory of an up-to-date libcrom_c.so: `cargo test` alone does not produce the shared
+// Directory of an up-to-date libcrom_c.so: the one the package's build made when the test is
+// told where it is; otherwise, as `cargo test` alone does not produce the shared
 // library, and one left by an earlier `cargo build` may be stale. It is built here into a
 // target directory of its own next to the one of the tests: never into the one the running
 // `cargo test` uses, which a build with other settings would rewrite under it (the doctests
 // after it then fail to load their crates). No network is used.
 fn library_dir() -> PathBuf {
+    // The one the build of the package made (colcon: CROM_C_LIBRARY_DIR), from these sources.
+    if let Some(dir) = std::env::var_os("CROM_C_LIBRARY_DIR").map(PathBuf::from) {
+        if dir.join("libcrom_c.so").exists() {
+            return dir;
+        }
+    }
     let exe = std::env::current_exe().unwrap();
     let profile = exe
         .ancestors()

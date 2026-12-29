@@ -146,6 +146,23 @@ EXAMPLES = {
     '4.10 lifecycle': (['ex10_lifecycle'], 3.6, check_lifecycle, ()),
 }
 VARIANTS = [v for v in ('crom cpp', 'crom py', 'ros2 cpp', 'ros2 py') if ROS2 or v.startswith('crom')]
+# Examples whose check holds while they run (nothing of it comes at Ctrl-C), and how much longer
+# than their time they may take to hold it.
+READY = {'4.4 subscriber': check_subscriber, '4.5 service': check_service}
+READY_MORE_S = 20.0
+
+
+def _ready(check, logs, count):
+    """Whether what the programs printed so far already passes `check`."""
+    outs = []
+    for i in range(count):
+        with open(os.path.join(logs, f'{i}')) as f:
+            outs.append(f.read())
+    try:
+        check(outs)
+        return True
+    except AssertionError:
+        return False
 
 
 def command(variant, program):
@@ -196,6 +213,12 @@ def run_example(case):
             except subprocess.TimeoutExpired:
                 problems.append(f'{programs[i]} did not end by itself in {seconds} s')
         time.sleep(max(0.0, end - time.monotonic()) if not by_itself else 0.5)
+        # What may be judged while it runs is waited for, not assumed done in a given time: how
+        # long discovery takes is the machine's (16.18), up to READY_MORE_S more.
+        if name in READY:
+            more = time.monotonic() + READY_MORE_S
+            while time.monotonic() < more and not _ready(READY[name], logs, len(programs)):
+                time.sleep(0.5)
         for i in reversed(range(len(processes))):
             if i in by_itself:
                 continue
