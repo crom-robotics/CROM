@@ -7868,7 +7868,12 @@ recovers (it falls behind and counts, it never blocks a writer).
     leaves the spans from a cut to everything being back out of that check; three full runs
     since show no growth, routers included. In `ros2_bridge_load` the clients of the first phase
     stayed alive through the second, and the daemon held their reply topics: they now leave
-    once judged.
+    once judged. Leaving, they made the opposite false growth (battery 2026-12-29, seed
+    1798520009 under `stress-ng`: cromd descriptors 35 to 38, its reply topic, a lifeline and a
+    directory descriptor of one client): the quietest sample of the first half fell between the
+    phases, with no client, and the window ended before the daemon let go of the last ones.
+    The daemon lets go of all of it as each client leaves, so the check compares like with
+    like: the change of clients is left out, and the window ends before the last ones leave.
 - **A router configuration for links that are cut** is documented (`docs/features.md`, "When
   the link between machines is cut"): what `wait_before_close` does, its trade-off (a longer
   one rides through longer cuts with nothing lost while the router holds whatever else goes to

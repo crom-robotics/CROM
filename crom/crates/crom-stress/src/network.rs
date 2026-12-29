@@ -1046,12 +1046,15 @@ fn finish_askers(scn: &mut Scn, a: &Askers) -> Result<Vec<(String, u64, u64, u64
     for (name, sent, unanswered, _) in &out {
         scn.metric(&format!("{name}_unanswered"), text(format!("{unanswered} of {sent}")));
     }
-    // Done: they leave, and the daemon lets go of what it held for them (their reply topics,
-    // their lifelines) before the next phase's clients come.
+    Ok(out)
+}
+
+// The clients of a phase leave, and the daemon lets go of what it held for them (their reply
+// topics, their lifelines, their links).
+fn askers_leave(scn: &mut Scn, a: &Askers) {
     for i in [a.crom, a.ros, a.reference] {
         scn.stop(i, secs(10.0));
     }
-    Ok(out)
 }
 
 /// CROM on one machine, ROS 2 nodes (rclpy, `rmw_zenoh`) on the other: topics relayed both
@@ -1149,6 +1152,10 @@ pub fn ros2_bridge_load(scn: &mut Scn) -> Result<(), String> {
     scn.steady_from_now();
     scn.run_for(secs(clean_secs), &watched)?;
     let clean = finish_askers(scn, &askers)?;
+    // From the clean clients leaving to the netem ones being ready the daemon holds what a
+    // set of clients needs for none, then for one: judged only while one set is there.
+    let changing = Instant::now();
+    askers_leave(scn, &askers);
     let bad: Vec<String> = clean
         .iter()
         .filter(|(_, sent, unanswered, wrong)| *sent == 0 || unanswered + wrong > 0)
@@ -1163,6 +1170,7 @@ pub fn ros2_bridge_load(scn: &mut Scn) -> Result<(), String> {
     let mut profiles = vec![netem_profile(&mut scn.rng, 0)];
     set_netem(&net, &profiles[0])?;
     let askers = start_askers(scn, b, &script, "netem")?;
+    scn.unsettled(changing.elapsed(), Duration::ZERO);
     let start = Instant::now();
     while start.elapsed() < secs(netem_secs) {
         let slice = if full { secs(60.0) } else { secs(netem_secs) };
@@ -1175,6 +1183,7 @@ pub fn ros2_bridge_load(scn: &mut Scn) -> Result<(), String> {
     }
     let lossy = finish_askers(scn, &askers)?;
     scn.steady_until_now();
+    askers_leave(scn, &askers);
     let share = |c: &(String, u64, u64, u64)| c.2 as f64 / c.1.max(1) as f64;
     let reference = share(&lossy[2]);
     let worse: Vec<String> = lossy[..2]
