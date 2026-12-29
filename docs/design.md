@@ -14196,6 +14196,51 @@ process: at boot on a Pi that is several seconds of hashing per process; the dae
 whole and a process checks that nothing in it moved since (a same-user process that keeps
 sizes, times and inodes is outside what CROM protects, see the threat model).
 
+### 20.14 A crash on the robot leaves its evidence (D-192)
+
+**Status.** Designed (2026-12-29), awaiting fmrico. Not implemented.
+
+**The problem.** On the iCreate 3 (2026-12-29) the `cromd` of the release died of SIGSEGV,
+and systemd started it again, as it should. Nothing was left to find why: the units run
+with the core limit of the machine (`ulimit -c 0` there), and the core pattern of that
+Ubuntu hands cores to apport, which keeps only those of programs installed from its
+packages. The router (`rmw_zenohd`) died twice the same way during the start, with no trace
+either. For a middleware of critical systems a crash is the most valuable thing to read,
+and one that leaves nothing cannot be root-caused.
+
+**Decision.**
+
+1. **Every unit may dump core.** Each unit of a release, `cromd` and every process, gets
+   `LimitCORE=infinity`. CROM's binaries keep their line tables (`debug = 1`), so a core
+   reads with function names and lines.
+2. **Where the core goes is checked, and fixed where the user may.** The pattern is the
+   kernel's (`kernel.core_pattern`, set by root). `crom doctor` reads it and says what it
+   means:
+   - a file name (`core`, or a path relative to the working directory): the core is written
+     in the release's sources directory, where every process starts. It is kept with the
+     release, at most three per process (the sweep of the release takes the older ones);
+   - `systemd-coredump`: `coredumpctl` keeps it;
+   - apport: it keeps a core of a program outside its packages only if the user allows it
+     (`unpackaged = true` in `~/.config/apport/settings`, the user's own file, no sudo).
+     `crom deploy` writes that setting and says so;
+   - anything else (another program, or nothing): a warning that crashes leave no core, with
+     the line for root that makes them stay.
+3. **A crash is said.** `crom deploy status` and Crom Manager say which process dumped core,
+   with the signal and when (systemd's result `core-dump`), and where its core is. `crom
+   deploy logs <process>` ends with the same line.
+4. **The core comes to this computer.** `crom deploy core <process> [--to DIR]` brings the
+   newest core of that process, with its binary and every library it had loaded, taken from
+   the release's environment by the list the core itself holds. Then `gdb-multiarch` reads it
+   here, for the robot's processor (`crom deploy core` prints the line to run).
+
+**Tests.** A unit file has `LimitCORE=infinity`. `crom doctor` reads each kind of pattern
+right, and the apport setting is written only when apport is the pattern. `crom deploy status`
+reads systemd's `core-dump` result. On the fake robot, a process that receives SIGSEGV leaves a
+core, `crom deploy status` says so, and `crom deploy core` brings it with its binary, and gdb
+reads its stack. The fake robot shares the kernel of this computer, so its core pattern is
+this computer's: the test says which kind it met, and it covers the others with the doctor's
+reading of each.
+
 ## 21. Security
 
 Security in CROM covers who can read and write the data of a machine, what crosses the
@@ -16512,3 +16557,4 @@ When you add a decision, add its row.
 | D-189 | 8.11 The process says things on /rosout | 8.11, 9.3, 13.11, D-124, D-179, D-186 |
 | D-190 | 16.23 Deterministic tests: the engine on virtual time | 16.18, 8.13, 16.3, D-29, D-118 |
 | D-191 | 19.20 Who keeps a daemon started on demand | 19.12, 19.15, D-95, D-118, D-149 |
+| D-192 | 20.14 A crash on the robot leaves its evidence | 20.5, 20.8, 20.13, D-169 |
