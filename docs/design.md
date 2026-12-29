@@ -2538,7 +2538,7 @@ A component is inputs, outputs and a step. The step is either periodic (a rate o
 
 From the declaration, the core does the following without the user programming it:
 
-- **Drift-free schedule.** Activations are instants on a grid, not "sleep what is left". After an overrun the cycle keeps its phase: missed instants are skipped and counted, never run late in a burst.
+- **Drift-free schedule.** Activations are instants on a grid, not "sleep what is left". After an overrun the cycle keeps its phase: missed instants are skipped and counted, never run late in a burst. The cycle that ends the run (its step asked, or its cycles were done) is the last: no instant after it is skipped.
 - **Input snapshot** (D-7): the inputs are fixed when the cycle begins; two reads of one input in the same step return the same value.
 - **Freshness contract** (D-6): each input may declare `max_age`; while it does not hold, the step does not run and the cycle is counted as held.
 - **Deadline**: the step must end within the deadline (by default the period); a late cycle is counted and reported (D-82).

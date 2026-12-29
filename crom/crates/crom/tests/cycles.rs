@@ -693,3 +693,47 @@ fn two_sequences_share_components_one_cycle_each() {
         assert!(fast.stages.iter().chain(&slow.stages).all(|(_, stage)| stage.steps > 0), "{fast:?} {slow:?}");
     });
 }
+
+// The cycle whose step asks to stop is the last: the periods after it are not skipped.
+#[test]
+fn no_period_is_skipped_after_the_last_cycle() {
+    let t = TestDomain::new();
+    let mut alone = t.component("alone");
+    let mut before = u64::MAX;
+    let report = alone
+        .run(every(10), (), |ctx, ()| {
+            if ctx.number() == 3 {
+                // Five periods past its instant, and the last.
+                before = ctx.skipped();
+                std::thread::sleep(Duration::from_millis(50));
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!((report.stop, report.steps, report.skipped), (Stop::Step, 3, before), "{report:?}");
+    // In a sequence, asked by a stage after the slow one.
+    let (first, second) = (t.component("first"), t.component("second"));
+    let before = AtomicU64::new(u64::MAX);
+    let mut sequence = Sequence::new();
+    sequence
+        .add(&first, (), |ctx, ()| {
+            if ctx.number() == 3 {
+                before.store(ctx.skipped(), Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(())
+        })
+        .unwrap();
+    sequence
+        .add(&second, (), |ctx, ()| {
+            if ctx.number() == 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let report = sequence.run(every(10)).unwrap();
+    let whole = report.whole;
+    assert_eq!((whole.stop, whole.steps, whole.skipped), (Stop::Step, 3, before.load(Ordering::SeqCst)), "{whole:?}");
+}
