@@ -201,10 +201,9 @@ impl<S: Source> ComponentBuilder<S> {
         self
     }
 
-    /// Out of the graph of ROS 2: it offers no services of parameters or of a managed node,
-    /// so ROS 2 does not see it; CROM does (`crom ps`, `crom lifecycle`, traces). The
-    /// component of a process is so (D-124, [`crate::process`]): the program has its own
-    /// nodes of ROS 2.
+    /// Without services: it offers none of parameters or of a managed node; it still has its
+    /// `/rosout` (D-189). The component of a process is so (D-124, [`crate::process`]): the
+    /// program has its own nodes of ROS 2 for those.
     pub fn hidden(mut self) -> Self {
         self.hidden = true;
         self
@@ -273,10 +272,10 @@ impl<S: Source> ComponentBuilder<S> {
         // a component that would be unwatched is not made (D-168).
         crate::watch::start()?;
         let teller = crate::report::Teller::of(&domain);
-        // As a node of ROS 2, it has its `/rosout` from the start (D-179): what it says goes
-        // there, and the graph of ROS 2 sees it through the gateway even without topics. Not
-        // for a hidden one, one that only describes itself, or when the arguments say so.
-        let rosout = !self.hidden && !crate::describe::requested() && !no_rosout;
+        // As a node of ROS 2, it has its `/rosout` from the start (D-179), hidden too (D-189):
+        // what it says goes there, and the graph of ROS 2 sees it through the gateway even
+        // without topics. Not for one that only describes itself, or when the arguments say so.
+        let rosout = !crate::describe::requested() && !no_rosout;
         let mut made = Component {
             name: self.name,
             namespace: self.namespace,
@@ -292,15 +291,15 @@ impl<S: Source> ComponentBuilder<S> {
             follows: false,
             member: None,
             hidden: self.hidden,
+            rosout,
             log: Mutex::new(None),
             run_life: Arc::new(Mutex::new(RunLife { start: crate::State::Active, code: None })),
             kept: Mutex::new(Vec::new()),
             loops: Mutex::new(Vec::new()),
             guarded: Mutex::new(Vec::new()),
         };
-        if rosout {
-            made.own_logger();
-        }
+        // Its logger is made with it, never at its first line (a step in real time may say it).
+        made.own_logger();
         Ok(made)
     }
 }
@@ -394,8 +393,10 @@ pub struct Component<S = ShareDirs> {
     member: Option<u64>,
     // Out of the graph of ROS 2 (D-124): no services of parameters or of a managed node.
     hidden: bool,
-    // Its own logger, for `info` and the rest, made the first time it is used (D-136).
-    // Behind a lock only to be `Sync`: it is used through `&mut self`, never locked.
+    // Whether its loggers write `/rosout` (D-179): not when describing, nor when told not to.
+    pub(crate) rosout: bool,
+    // Its own logger, for `info` and the rest, made with it (D-136, D-189). Behind a lock to
+    // be `Sync`: used through `&mut self`, locked only by the process taking it (D-189).
     pub(crate) log: Mutex<Option<crate::log::Logger>>,
     // What a run that drives its life cycle starts it in, and its code for the transitions
     // (D-161): see `start_in` and `on_transition`.

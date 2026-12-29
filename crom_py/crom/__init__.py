@@ -4132,8 +4132,8 @@ def _activity(component, name, step, *, hz=None, period=None, inputs=(), outputs
 def activity(name, step, **schedule):
     """An activity of the component of the process (D-124): for a program of ROS 2 that takes
     from CROM a schedule, a deadline, reactions and ``crom ps`` without making a component.
-    The component of the process is called as the program and ROS 2 does not see it; CROM
-    does (``/program:name``). As :meth:`Component.activity`; run it with ``crom.run(...)``::
+    The component of the process is called as the program; ROS 2 sees only its ``/rosout``
+    (D-189), CROM all of it (``/program:name``). As :meth:`Component.activity`; run it with ``crom.run(...)``::
 
         control = crom.activity('control', follow, hz=100.0, inputs=[order_reader])
         crom.run(control)
@@ -4177,9 +4177,8 @@ def now():
 def log(level, message):
     """Say something for people as the component of the process (D-124), for a program without
     a component of its own: a step of an activity of :func:`crom.activity`, a callback, the
-    script. On the console in the format of ROS 2 and in the black box (not on ``/rosout``: the
-    component of the process is out of the graph of ROS 2). It never waits for the console
-    (D-186). ``level`` is ``'debug'``, ``'info'``, ``'warn'``, ``'error'`` or ``'fatal'``."""
+    script. On the console in the format of ROS 2, in the black box and on ``/rosout``, as the
+    node named after the program (D-189). It never waits for the console (D-186). ``level`` is ``'debug'``, ``'info'``, ``'warn'``, ``'error'`` or ``'fatal'``."""
     if level not in _LEVELS:
         raise Error(Status.ARGUMENT, f'the level of a message is one of {", ".join(_LEVELS)}')
     text = str(message).encode('utf-8', 'surrogatepass')

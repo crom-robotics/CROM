@@ -361,12 +361,17 @@ fn only_components_written_to_be_driven_offer_them_unless_told_otherwise() {
 }
 
 #[test]
-fn a_hidden_component_offers_nothing_to_ros_2_and_is_driven_all_the_same() {
-    // The component of a process (D-124): out of the graph of ROS 2, even asked for the
-    // services and with a parameter; next to it, the same not hidden offers them.
+fn a_hidden_component_offers_only_its_rosout_to_ros_2_and_is_driven_all_the_same() {
+    // The component of a process (D-124): no services, even asked for them and with a
+    // parameter, but its /rosout (D-189); next to it, the same not hidden offers them.
     let t = TestDomain::new();
     let made = |name: &str, hidden: bool| {
-        let builder = Component::builder(name).domain(t.domain()).interfaces(interfaces());
+        let mut source = interfaces();
+        source.insert(
+            "rcl_interfaces/msg/Log",
+            "builtin_interfaces/Time stamp\nuint8 level\nstring name\nstring msg\nstring file\nstring function\nuint32 line",
+        );
+        let builder = Component::builder(name).domain(t.domain()).interfaces(source);
         let mut c = if hidden { builder.hidden() } else { builder }.build().unwrap();
         let _ = c.param("speed", 1.0);
         c.start_in(State::Inactive);
@@ -381,8 +386,9 @@ fn a_hidden_component_offers_nothing_to_ros_2_and_is_driven_all_the_same() {
     ];
     let mut asker = t.component("tool");
     let mut seen_tool = Tool::new(&mut asker, "/seen");
-    wait_for("the services of the one seen", || seen_tool.ready() && t.offered("seen").len() >= 6);
-    assert_eq!(t.offered("hidden"), Vec::<String>::new());
+    wait_for("the services of the one seen", || seen_tool.ready() && t.offered("seen").len() >= 7);
+    assert!(t.offered("seen").contains(&"/rosout".to_string()));
+    assert_eq!(t.offered("hidden"), ["/rosout"]);
     // CROM drives it as any other: its state, and a transition asked from outside.
     let status = crom_shm::scan_status(&t.domain().status_dir()).unwrap();
     let (_, info) = status.into_iter().find(|(_, info)| info.name == "/hidden").expect("the status of /hidden");

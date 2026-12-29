@@ -800,6 +800,85 @@ fn a_step_that_logs_into_a_stuck_console() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// D-189: the process says things on /rosout, as the node called as the program, and a step
+// that does makes no system call (the console is woken after it). In a process of its own:
+// the component of the process is one per process, made from its environment.
+#[test]
+fn a_step_of_the_process_says_it_on_rosout_without_system_calls() {
+    use std::io::Read;
+    let dir = format!("/dev/shm/crom-nosyscall-{}-process", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_step_of_the_process_that_logs", "--nocapture", "--test-threads=1"])
+        .env("CROM_PROCESS_LOG_DIR", &dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the process that logs never ended");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut said = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+    assert!(status.success(), "{said}");
+    let result = said.lines().find_map(|l| l.split_once("RESULT ").map(|(_, r)| r)).unwrap_or_else(|| panic!("{said}"));
+    let (counts, calls) = result.split_once(' ').unwrap_or((result, ""));
+    assert_eq!(calls, "calls:", "steps of the process that logged made system calls: {said}");
+    // Every line reached /rosout with the name of the program, the 20 warming steps' too.
+    assert_eq!(counts, "180/200", "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_step_of_the_process_that_logs() {
+    // Only as the process of the test above.
+    let Ok(dir) = std::env::var("CROM_PROCESS_LOG_DIR") else { return };
+    std::env::set_var("CROM_SHM_DIR", &dir);
+    std::env::set_var("ROS_DOMAIN_ID", "44");
+    std::env::set_var("CROM_AUTOSTART", "0");
+    let me = crom::process::component().unwrap();
+    // A reader that does not wait on /rosout: a writer wakes only one that sleeps on it.
+    let mut watcher = Component::builder("watcher").build().unwrap();
+    let options = Options { depth: 1000, ..Options::default() };
+    let mut rosout = watcher.connect_in_with::<crom::msg::Log>("/rosout", options).unwrap();
+    let schedule = Schedule::every(Duration::from_millis(1)).handle_signals(false);
+    let (steps, calls) = watch::calls(|gate| {
+        let mut cycle = Cycle::for_component(me, schedule).unwrap();
+        let mut steps = 0;
+        for n in 1..=200u64 {
+            match cycle.begin(&mut ()).unwrap() {
+                Begin::Step(_) => {
+                    // Past the first steps, which make the transitions and warm the logger.
+                    if n > 20 {
+                        gate.on();
+                        steps += 1;
+                    }
+                    crom::process::warn("odd but alive");
+                    gate.off();
+                    cycle.end(&mut ());
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        drop(cycle);
+        steps
+    });
+    let mut reached = 0;
+    rosout.drain(|m, _| reached += usize::from(m.name == me.name() && m.msg == "odd but alive")).unwrap();
+    println!("RESULT {steps}/{reached} calls:{}", unexpected(&calls, |_| false).join(","));
+    drop((rosout, watcher));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Verifies SR-30.
 #[test]
 fn with_the_black_box_on_a_step_that_warns_makes_no_system_calls() {

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! The component of the process (D-124): activities, a run and the clock without a
-//! component, called as the program, seen by CROM and not by ROS 2. A test binary of its own:
-//! a process has one.
+//! component, called as the program, seen by CROM; by ROS 2 only through its `/rosout`
+//! (D-189). A test binary of its own: a process has one.
 
 use crom_c::*;
 use std::ffi::{c_void, CStr, CString};
@@ -169,10 +169,12 @@ fn activities_run_and_the_clock_without_a_component_are_of_the_process() {
     let mut cycles = cycles;
     cycles.sort();
     assert_eq!(cycles, [node.clone(), format!("{node}:tick")]);
-    // ...and not by ROS 2: a component that waits to be configured offers the services of a
-    // managed node; this one offers nothing.
+    // ...and by ROS 2 only as a node with its /rosout (D-189): a component that waits to be
+    // configured offers the services of a managed node; this one offers none.
     let said = offers(&dir, &node);
     assert!(said.iter().all(|r| !r.contains("lifecycle_msgs")), "{said:?}");
+    let records = offers(&dir, &format!("\nnode={}\n", crom::process::name()));
+    assert!(records.len() == 1 && records[0].contains("\ntopic=/rosout\n"), "{records:?}");
     assert_eq!(book.steps.load(Ordering::SeqCst), 0, "no step before it is active");
 
     // Taken through its life from outside, as any component.
@@ -187,6 +189,17 @@ fn activities_run_and_the_clock_without_a_component_are_of_the_process() {
     assert_eq!(status, CROM_OK, "{}", last_error());
     assert_eq!(report.steps, 5);
     assert_eq!(*book.transitions.lock().unwrap(), [CROM_TRANSITION_CONFIGURE, CROM_TRANSITION_ACTIVATE]);
+
+    // What the process says with a null component reaches /rosout, named as the program (D-189).
+    let mut watcher = crom::Component::builder("watcher").build().unwrap();
+    let options = crom::Options { depth: 100, ..crom::Options::default() };
+    let mut rosout = watcher.connect_in_with::<crom::msg::Log>("/rosout", options).unwrap();
+    let line = c("said through C");
+    assert_eq!(unsafe { crom_log(null_mut(), CROM_LOG_WARN, line.as_ptr()) }, CROM_OK, "{}", last_error());
+    let mut lines = Vec::new();
+    rosout.drain(|m, _| lines.push((m.name.clone(), m.level, m.msg.clone()))).unwrap();
+    assert_eq!(lines, [(crom::process::name(), 30, "said through C".to_string())]);
+    drop((rosout, watcher));
 
     // The level of the process, set with a null component: what is less serious is left out.
     assert_eq!(unsafe { crom_log_set_level(null_mut(), CROM_LOG_WARN) }, CROM_OK, "{}", last_error());

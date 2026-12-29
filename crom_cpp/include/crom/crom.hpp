@@ -7064,8 +7064,8 @@ inline Time now()
 
 /// Says `message` as the component of the process (D-124), for a program without a
 /// component of its own: a step of a crom::Activity, a callback, main. On the standard error in
-/// the format of ROS 2 and in the black box (not on /rosout: the component of the process is
-/// out of the graph of ROS 2). It allocates nothing and never waits, also in a real-time step
+/// the format of ROS 2, in the black box and on /rosout, as the node named after the program
+/// (D-189). It allocates nothing and never waits, also in a real-time step
 /// (D-186). `crom::info("%d of %zu left", n, size)`, as a component says things.
 inline void log(Level level, std::string_view message)
 {

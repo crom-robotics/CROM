@@ -13,9 +13,11 @@
 // limitations under the License.
 
 //! The component of the process (D-124) from Rust: one per process, called as the program,
-//! out of the graph of ROS 2, its activities run as any. A test binary of its own.
+//! without services but with its `/rosout` (D-189), its activities run as any. A test binary
+//! of its own.
 
-use crom::{Realtime, Schedule, Stop};
+use crom::msg::Log;
+use crom::{Options, Realtime, Schedule, Stop};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -46,15 +48,21 @@ fn the_component_of_the_process_is_one_and_runs_its_activities() {
     let reports = crom::run(&[me], vec![tick], vec![]).map(|r| r.activities).unwrap();
     assert_eq!(reports[0].steps, 5);
     assert_eq!(reports[0].stop, Stop::Step);
-    // Nothing of it on record for ROS 2: no services, no topics.
+    // On record for ROS 2 as a node called as the program, with its /rosout only (D-189): no
+    // services, no other topics.
     let node = me.name();
     let offered: Vec<_> = crom_core::endpoint::scan(&crom::Domain::from_env().unwrap().endpoints_dir())
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(_, r)| r.ok())
         .filter(|r| r.node == node)
+        .map(|r| (r.direction, r.topic))
         .collect();
-    assert!(offered.is_empty(), "{offered:?}");
+    assert_eq!(offered, [(crom_core::endpoint::Direction::Publisher, "/rosout".to_string())]);
+    // Whoever reads /rosout, there before the process says anything.
+    let mut watcher = crom::Component::builder("watcher").build().unwrap();
+    let options = Options { depth: 100, ..Options::default() };
+    let mut rosout = watcher.connect_in_with::<Log>("/rosout", options).unwrap();
     // It says things as the process, from a step of a real-time activity of the process,
     // with nothing in hand: no allocation (D-186), and what is below the level is left out.
     let said = AtomicU64::new(0);
@@ -72,5 +80,17 @@ fn the_component_of_the_process_is_one_and_runs_its_activities() {
     let report = crom::run(&[me], vec![talk], vec![]).unwrap().activities.remove(0);
     assert_eq!((report.steps, report.allocations), (20, 0), "{report:?}");
     assert_eq!(said.load(Ordering::SeqCst), 20);
+    // Every line of the steps and of main reached /rosout, named as the program (D-189).
+    assert!(crom::process::error("and main says this"));
+    let mut lines = Vec::new();
+    rosout.drain(|m, _| lines.push((m.name.clone(), m.level, m.msg.clone()))).unwrap();
+    let from_steps = [(20, "a step of the process says this"), (30, "and warns")];
+    let mut expected: Vec<_> = (0..20).flat_map(|_| from_steps).collect();
+    expected.push((40, "and main says this"));
+    let expected: Vec<_> = expected.into_iter().map(|(l, t)| (node.to_string(), l, t.to_string())).collect();
+    assert_eq!(lines, expected);
+    // One writer of /rosout for the process however much it says, and the watcher's.
+    assert_eq!(rosout.writers(), 2);
+    drop((rosout, watcher));
     let _ = std::fs::remove_dir_all(&dir);
 }

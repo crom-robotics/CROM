@@ -2193,8 +2193,8 @@ const nowNs = lib.func('int crom_now_ns(void *, _Out_ int64_t *)');
 
 /** Runs `step` as `component.run()` does, but without a component: of the component of the
  * process (D-124), for a program that takes from CROM a schedule, a deadline, reactions and
- * `crom ps` and nothing else. That component is called as the program (its script) and ROS 2
- * does not see it; CROM does. Without `name` it is its main run, which drives its life cycle
+ * `crom ps` and nothing else. That component is called as the program (its script); ROS 2 sees
+ * only its /rosout (D-189), CROM all of it. Without `name` it is its main run, which drives its life cycle
  * (`start`, `onTransition`); with one, an activity that follows it. */
 export function run(options: RunOptions, step: Step): Promise<RunReport>;
 /** Runs every activity of `components` (D-161), each in a thread of CROM that hands its steps
@@ -2256,9 +2256,8 @@ export function now(): bigint {
 
 /** Says `message` at `level` as the component of the process (D-124), for a program without a
  * component of its own: a step of an activity of `run(options, step)`, a callback, the script.
- * On the standard error in the format of ROS 2 and in the black box (not on /rosout: the
- * component of the process is out of the graph of ROS 2). It never waits for the console
- * (D-186). */
+ * On the standard error in the format of ROS 2, in the black box and on /rosout, as the node
+ * named after the program (D-189). It never waits for the console (D-186). */
 export function log(level: LogLevel, message: string): void {
   if (!(level in LOG_LEVELS)) throw new CromError(Status.Argument, `log: '${String(level)}' is not a level`);
   if (typeof message !== 'string') throw new CromError(Status.Argument, 'log: the message is not a string');

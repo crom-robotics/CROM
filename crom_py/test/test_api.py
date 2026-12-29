@@ -3016,9 +3016,11 @@ def test_activities_of_the_process_without_a_component(monkeypatch, capfd):
     activity = crom.activity('tick', tick, period=0.002)
     reports = []
     crom.set_on_transition(lambda t: transitions.append(t) or True)
+    # Whoever reads /rosout, there before the process says anything (D-189).
+    watcher = domain.component('watcher')
+    rosout = watcher.connect_in('rcl_interfaces/msg/Log', '/rosout', crom.Options(depth=1000))
     running = threading.Thread(target=lambda: reports.append(crom.run(activity)))
     running.start()
-    watcher = domain.component('watcher')
     names = []
     deadline = time.monotonic() + 10
     while len(names) < 2 and time.monotonic() < deadline:
@@ -3040,6 +3042,10 @@ def test_activities_of_the_process_without_a_component(monkeypatch, capfd):
         said += capfd.readouterr().err
         time.sleep(0.05)
     assert '[INFO] [' in said and '[pytest]: tick 1 of the process' in said, said[-500:]
+    # And on /rosout, as the node called as the program (D-189).
+    lines = [(m.name, m.level, m.msg) for m, _ in rosout.drain()]
+    assert ('pytest', 20, 'tick 1 of the process') in lines, lines[:5]
+    assert all(name == 'pytest' for name, _, _ in lines), lines[:5]
     with pytest.raises(crom.Error):
         crom.log('loud', 'no such level')
     # An activity of the process does not run with a component, nor the other way round.

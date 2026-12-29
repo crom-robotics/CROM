@@ -134,7 +134,7 @@ impl LifecycleServices {
     /// interfaces of `lifecycle_msgs` are not installed. A component works without them,
     /// and its life cycle is still driven with `crom lifecycle`.
     pub(crate) fn create<S: Source>(component: &Component<S>) -> Option<Self> {
-        // One out of the graph of ROS 2 is not a managed node for it (D-124).
+        // A hidden one, as the component of the process, is not a managed node for it (D-124).
         if component.hidden() {
             return None;
         }

@@ -135,8 +135,8 @@ package Crom.Activities is
 
    --  An activity of the component of the process (D-124): for a program of ROS 2 that
    --  takes from CROM a schedule, a deadline, reactions, real time and `crom ps` without
-   --  making a component. That component is called as the program and ROS 2 does not see it;
-   --  CROM does (`/program:name`). Run it with the Run that takes no Node.
+   --  making a component. That component is called as the program; ROS 2 sees only its
+   --  /rosout (D-189), CROM all of it (`/program:name`). Run it with the Run that takes no Node.
    procedure Create
      (A       : in out Activity;
       Name    : String;

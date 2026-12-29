@@ -18,7 +18,7 @@
 import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { CromError, info, log, now, run, Status, warn } from '@crom/node';
+import { Component, CromError, info, log, now, run, Status, warn } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-process-${process.pid}`;
 // Gone when the process ends: what closes after the tests does not make it again.
@@ -40,6 +40,9 @@ test('a program runs cycles with no component: of the process, as one life cycle
   });
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(fast, 0, 'no step before the main run takes the process to work');
+  // Whoever reads /rosout, there before the process says anything (D-189).
+  const watcher = new Component('watcher');
+  const rosout = watcher.connectIn('/rosout', 'rcl_interfaces/msg/Log', { depth: 1000 });
   const main = run({ hz: 50, onTransition: (t) => (seen.push(t), true) }, (cycle) => {
     slow++;
     // Nothing in hand: it says things as the process.
@@ -54,6 +57,15 @@ test('a program runs cycles with no component: of the process, as one life cycle
   assert.equal(m.steps, 10);
   assert(a.steps > 10, `${a.steps} fast steps`);
   assert.deepEqual(seen, ['configure', 'activate']);
+  // What the steps said reached /rosout, as the node called as the program (its script).
+  const lines = rosout.drain().map(([m]) => m as unknown as { name: string; level: number; msg: string });
+  assert.deepEqual(
+    lines.map((l) => [l.name, l.level, l.msg]),
+    [['process_test', 20, 'a step of the process says 1'], ['process_test', 30, 'and warns once']].concat(
+      Array.from({ length: 9 }, (_, i) => ['process_test', 20, `a step of the process says ${i + 2}`]),
+    ),
+  );
+  watcher.close();
   assert.throws(() => log('loud' as never, 'no such level'), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   // An activity has no life cycle of its own, and one name runs once at a time.
   await assert.rejects(

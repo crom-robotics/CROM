@@ -623,8 +623,9 @@ const crom::Time now = crom::now();                  // the clock of the domain,
 These activities are of the component of the process: one per process, made when first
 needed, called as the program (`/ros2_with_crom`), in the domain of the environment. CROM
 sees it as any component (`crom ps`, `crom trace`, `crom lifecycle set /ros2_with_crom
-deactivate`, which `crom::set_on_transition` answers); ROS 2 does not see it at all: it
-offers no services and no topics, and the program has its own nodes. `crom::start_in(state)`,
+deactivate`, which `crom::set_on_transition` answers); ROS 2 sees it only as a node of that
+name with its `/rosout` (D-189): it offers no services, and the program has its own nodes. A
+ROS 2 node given the program's name shows as a second node of that name. `crom::start_in(state)`,
 before the run, is the state it starts in (`Finalized` is refused). A run takes either
 components or activities of the process: mixing them throws (`Status::Argument`). With
 nodes of ROS 2 in the program, run them together with `crom::rclcpp::run` (next section).
@@ -1214,8 +1215,8 @@ them is the caller's allocation; the format with its arguments is not.
 `crom::info("%d of %zu left", n, size)` (and `crom::debug`, `warn`, `error`, `fatal`,
 `crom::log(level, ...)`, `crom::set_log_level`), free functions, say it as the component of the process (D-124), for a program without a component of its own: a
 step of an activity of the process, a callback, main. The same line with the name of the
-program, on the console and in the black box, not on `/rosout` (the component of the process
-is out of the graph of ROS 2); it allocates nothing in a step either.
+program, on the console, in the black box and on `/rosout`, as the node named after the
+program (D-189); it allocates nothing in a step either.
 
 ## Events: outputs that keep their messages
 

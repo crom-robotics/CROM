@@ -927,8 +927,8 @@ They never wait for the console (D-186).
 `crom.info('...')` (and `crom.debug`, `warn`, `error`, `fatal`, `crom.log(level, text)`,
 `crom.set_log_level`), module functions, say it as the component of the process (D-124), for a program without a component of its own: a
 step of an activity of the process, a callback, main. The same line with the name of the
-program, on the console and in the black box, not on `/rosout` (the component of the process
-is out of the graph of ROS 2).
+program, on the console, in the black box and on `/rosout`, as the node named after the
+program (D-189).
 
 ## Events: outputs that keep their messages
 

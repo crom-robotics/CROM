@@ -110,6 +110,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_watch test/test_watch.cpp TIMEOUT 300)
   target_link_libraries(test_watch crom_cpp)
   crom_watch_allocations(test_watch)
+  crom_cpp_generate_for_tests(test_watch rcl_interfaces/msg/Log)
 
   # TF against what tf2 answers (the fixtures of crom, made by tools/tf2_fixtures.py).
   crom_cpp_test(test_tf_parity)

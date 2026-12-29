@@ -50,6 +50,7 @@ with Example_Interfaces.Fibonacci_Result;
 with Example_Interfaces.AddTwoInts_Response;
 with Interfaces;
 with Interfaces.C;
+with Rcl_Interfaces.Log;
 with Sensor_Msgs.Image;
 with Std_Msgs.Empty;
 with Std_Msgs.Float64;
@@ -70,6 +71,9 @@ procedure Test_Api is
    package Strings is new Crom.Topics
      (Std_Msgs.String_Msg.Message, Std_Msgs.String_Msg.Type_Name,
       Std_Msgs.String_Msg.Encode, Std_Msgs.String_Msg.Decode);
+
+   package Logs is new Crom.Topics
+     (Rcl_Interfaces.Log.Message, Rcl_Interfaces.Log.Type_Name, Rcl_Interfaces.Log.Encode, Rcl_Interfaces.Log.Decode);
 
    package Empties is new Crom.Topics
      (Std_Msgs.Empty.Message, Std_Msgs.Empty.Type_Name, Std_Msgs.Empty.Encode, Std_Msgs.Empty.Decode);
@@ -1722,8 +1726,23 @@ procedure Test_Api is
       end if;
    end On_Step;
 
+   --  The lines the process said on /rosout (D-189), as "name level text;".
+   Process_Lines : Unbounded_String;
+
+   procedure Collect_Line (M : Rcl_Interfaces.Log.Message; Info : Crom.Sample_Info) is
+      pragma Unreferenced (Info);
+   begin
+      Append (Process_Lines, To_String (M.name) & Interfaces.Unsigned_8'Image (M.level) & " " & To_String (M.msg) & ";");
+   end Collect_Line;
+
+   procedure Drain_Lines is new Logs.Drain (Collect_Line);
+
    procedure Activities_Of_The_Process is
       Dir     : constant String := New_Domain;
+      Watcher : Crom.Component;
+      Rosout  : Logs.Input;
+      Deep    : Crom.Options := Crom.Default_Options;
+      Lines   : Natural;
       Node    : Crom.Component;
       Tick    : aliased Crom.Activities.Activity;
       Loose   : aliased Crom.Activities.Activity;
@@ -1735,10 +1754,18 @@ procedure Test_Api is
       Ada.Environment_Variables.Set ("ROS_DOMAIN_ID", "12");
       Ada.Environment_Variables.Set ("CROM_AUTOSTART", "0");
       Check (Crom.Nanoseconds (Crom.Now) > 0, "the clock of the domain without a component");
+      --  Whoever reads /rosout, there before the process says anything (D-189).
+      Create (Watcher, Dir, "watcher");
+      Deep.Depth := 100;
+      Logs.Connect (Rosout, Watcher, "/rosout", Deep);
       Tick.Create ("tick", Every (0.002), None, Counter'Access);
       Crom.Activities.Run (Crom.Activities.Activity_List'(1 => Tick'Unchecked_Access), Reports);
       Check (Reports (1).Reason = Crom.By_Step, "the activity stopped itself");
       Check (Reports (1).Steps = 5 and then Counter.Ticks = 5, "five steps");
+      --  What the steps said reached /rosout, as the node called as the program.
+      Drain_Lines (Rosout, Lines);
+      Check (Lines = 5 and then Process_Lines = 5 * "test_api 20 a tick of the process;",
+             "the lines of the process on /rosout: " & To_String (Process_Lines));
       --  A component with nothing to run is not a run of the process: and a run of no
       --  component at all is refused.
       Create (Node, Dir, "node");

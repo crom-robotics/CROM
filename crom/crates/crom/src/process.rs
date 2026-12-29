@@ -15,7 +15,8 @@
 //! The component of a process (D-124): what a program of ROS 2 gets from CROM (activities
 //! with their schedule, deadlines, reactions, real time, `crom ps`) without writing a
 //! component. It is one like any other, made when first needed, called as the program, and
-//! out of the graph of ROS 2 ([`ComponentBuilder::hidden`]): the program has its own nodes.
+//! without services ([`ComponentBuilder::hidden`]): the program has its own nodes for them. In
+//! the graph of ROS 2 it is a node called as the program, with `/rosout` only (D-189).
 
 use crate::log::{Level, Logger};
 use crate::{Component, ComponentBuilder};
@@ -94,7 +95,7 @@ pub fn component() -> Result<&'static Component, crate::Error> {
     Ok(component)
 }
 
-// The logger of the process: that of its component, made with it.
+// The logger of the process: the own logger of its component, made with it (D-189).
 static LOGGER: Mutex<Option<Logger>> = Mutex::new(None);
 
 /// Makes `component` the one the process says things as: [`component`] does it, and so does a
@@ -103,7 +104,7 @@ static LOGGER: Mutex<Option<Logger>> = Mutex::new(None);
 pub fn adopt<S: crom_idl::Source>(component: &Component<S>) {
     let mut logger = LOGGER.lock().unwrap_or_else(PoisonError::into_inner);
     if logger.is_none() {
-        *logger = Some(component.process_logger());
+        *logger = component.log.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 }
 
@@ -119,10 +120,11 @@ fn with_logger<R>(f: impl FnOnce(&mut Logger) -> R) -> Option<R> {
 }
 
 /// Says `text` at `level` as the component of the process, from anywhere: a step of an
-/// activity of the process, a callback, `main`. On the console, in the format of ROS 2, and
-/// in the black box, as a component says things (it is out of the graph of ROS 2: not on
-/// `/rosout`). Allocates nothing, also in a step that runs in real time (D-186), once the
-/// component of the process is made. Whether it was said (not below the level).
+/// activity of the process, a callback, `main`. As a component says things (D-189): on the
+/// console, in the format of ROS 2, in the black box and on `/rosout`, as the node called as
+/// the program. Allocates nothing and makes no system call, also in a step that runs in real
+/// time (D-186), once the component of the process is made. Whether it was said (not below the
+/// level).
 ///
 /// ```no_run
 /// crom::process::info("the order came");
