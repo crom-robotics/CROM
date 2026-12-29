@@ -18,6 +18,11 @@
 //! estimate of its cost: late cycles, and new writers unseen for up to a second. Since D-170
 //! the discoverer of the process does that work on its own thread; between cycles the input
 //! only swaps the table it prepared.
+//!
+//! Late cycles are judged against the same cycle without CROM (`crom_stress bare`: real time
+//! on the same processor and priority, the same work, as many cycles), run right after in the
+//! same domain and churn: when it misses deadlines too, the platform is the limit and the run
+//! is not judged (16.18).
 
 use crom::testing::TestDomain;
 use crom::{Component, Options, Realtime, Schedule};
@@ -146,46 +151,48 @@ fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
         })
         .unwrap();
     let replaced = *writers.lock().unwrap();
-    // Late cycles: what the kernel alone allows there, in the same domain and churn (D-173, 16.18).
-    let kernel = (report.deadline_misses > 0).then(|| kernel_worst_us(cpu));
+    // Late cycles: what the same cycle without CROM does there, in the same domain and churn (16.18).
+    let priority = report.realtime.expect("the cycle ran in real time");
+    let bare = (report.deadline_misses > 0).then(|| bare_cycle(cpu, priority, report.steps));
     drop(churn);
     let _ = crowd.stdin.as_mut().map(|s| writeln!(s, "exit"));
     end(crowd);
-    eprintln!(
+    let crom = format!(
         "{} late cycles of {} (worst start {:?}), {replaced} writers replaced, {switches} read",
         report.deadline_misses, report.steps, report.max_late
     );
+    eprintln!("{crom}");
     // The last one may come too late to be read before the run ends.
     assert!(switches + 1 >= replaced, "{replaced} writers came and only {switches} were read");
     assert!(replaced >= 10, "the writers were replaced {replaced} times");
-    let Some(kernel) = kernel else { return };
-    // Not CROM's to pass or fail when the kernel alone goes past the 400 us of slack.
-    let said = format!(
-        "{} late cycles of {} (worst start {:?}) with {replaced} writers replaced; cyclictest worst {kernel} us",
-        report.deadline_misses, report.steps, report.max_late
-    );
-    if kernel >= SLACK_US {
-        eprintln!("KERNEL-LIMITED, not judged: {said}");
+    let Some(bare) = bare else { return };
+    // Not CROM's to pass or fail when the same cycle without it misses deadlines too.
+    if bare.missed > 0 {
+        eprintln!("PLATFORM-LIMITED, not judged: {crom}; the same cycle without CROM: {}", bare.said);
         return;
     }
-    panic!("{said}");
+    panic!("{crom}; the same cycle without CROM: {}", bare.said);
 }
 
-// The slack of the cycle: 1 ms of period, 600 us of work.
-const SLACK_US: u64 = 400;
+// What the same cycle without CROM did.
+struct Bare {
+    missed: u64,
+    said: String,
+}
 
-// The worst latency cyclictest finds on `cpu` at the priority of a 1 kHz cycle, for 6 s.
-fn kernel_worst_us(cpu: usize) -> u64 {
-    let priority = crom::rt::priority_for(1_000_000).to_string();
+// The cycle of the test without CROM: real time on `cpu` at `priority`, 1 ms, 600 us of work.
+fn bare_cycle(cpu: usize, priority: i32, cycles: u64) -> Bare {
     let out = Command::new(exe())
-        .args(["kernel", &cpu.to_string(), &priority, "1000", "6"])
+        .args(["bare", &cpu.to_string(), &priority.to_string(), "1000", "600", &cycles.to_string()])
         .stdin(Stdio::null())
         .output()
-        .expect("crom_stress kernel starts");
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "no kernel baseline: {}{said}", String::from_utf8_lossy(&out.stderr));
-    said.split_whitespace()
-        .find_map(|w| w.strip_prefix("max_us="))
+        .expect("crom_stress bare starts");
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(out.status.success(), "no cycle without CROM: {}{said}", String::from_utf8_lossy(&out.stderr));
+    let missed = said
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("missed="))
         .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| panic!("no kernel baseline in {said:?}"))
+        .unwrap_or_else(|| panic!("no misses in {said:?}"));
+    Bare { missed, said }
 }

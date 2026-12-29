@@ -10928,6 +10928,13 @@ A test that cannot fail (one that would pass with the feature removed) does not 
     otherwise (found so far: a per-cycle monotonic origin that put spans and grids off by a
     preemption, a console lock a late cycle waited on, a time of a directory trusted too
     soon, a wait for joining writers skipped).
+  - *The reference of a real-time test* is the same cycle without CROM: real time on the
+    same processor and priority, the same work, measured right after in the same domain and
+    load (`crom_stress bare`). A late cycle is judged only when that cycle made its
+    deadlines. `cyclictest` does no work, and does not show what the kernel does to a
+    working cycle (2026-12-29, 1 kHz with 600 µs of work under load: `cyclictest` said
+    20-590 µs, the same cycle in C and in CROM missed deadlines alike, worst starts
+    740-1030 µs).
   The proof of a change to a timing test: 30 runs of it under a load of twice the processors
   in busy loops on the same processors, and the whole suite three times under that load.
 - **Every bug becomes a failing test first**, and is fixed afterwards.

@@ -319,11 +319,14 @@ counted either way.
   moments, the writer of its input, a reader of its output and a bystander (writing and
   reading a topic of its own) are killed and started again, and two writers publish at
   10 kHz to a reader. Invariants: those of `rt_under_load`, and the 10 kHz topics whole.
-  **Fails now and then**: finding a new writer of a real-time input reads the whole directory
-  of the domain between cycles, at a cost that grows with the domain and that the wait
-  does not foresee; the cycle after it is late, and after it the look waits up to a second,
-  so a new writer can go unseen that long (test `tests/rt_discovery.rs`, ignored until
-  fixed).
+  It found that finding a new writer of a real-time input, done between cycles, made the
+  next cycle late in a crowded domain; since D-170 the discoverer does it on its own thread.
+  The test `tests/rt_discovery.rs` keeps it: a 1 kHz real-time cycle (600 µs of work) while
+  writers of its input are replaced among 2000 topics of another process, no late cycle.
+  Its reference is the same cycle without CROM (`crom_stress bare <cpu> <priority>
+  <period_us> <work_us> <cycles>`: real time on the same processor and priority, the same
+  work), run right after in the same domain and churn when CROM had late cycles: if it
+  misses deadlines too, the run says `PLATFORM-LIMITED, not judged` with both counts.
 
 ### Network
 
