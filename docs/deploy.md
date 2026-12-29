@@ -2,17 +2,17 @@
 
 `crom deploy` takes the workspace you develop in to the computer of the robot and runs
 it there as a service: the same environment, built there, started at boot, and back to
-the release before if the new one does not come up. `[pc]` before a command says it runs
-on your computer, `[robot]` on the robot's.
+the release before if the new one does not come up. `[pc ~/ws]` before a command says it runs
+on your computer in the directory `~/ws`, the workspace; `[robot ~]`, on the robot's.
 
 ```
-[pc] $ crom deploy init --robot kobuki --ssh ir@192.168.1.56     # a first crom.system.yaml and pixi.toml
-[pc] $ pixi lock                                                  # the environment the robot gets
-[pc] $ crom doctor                                                # can the robot take it? what to change
-[pc] $ crom deploy                                                # send, build, start, check
-[pc] $ crom deploy status                                         # what runs there
-[pc] $ crom deploy logs easynav -f                                # what it says
-[pc] $ crom deploy rollback                                       # back to the release before
+[pc ~/ws] $ crom deploy init --robot kobuki --ssh ir@192.168.1.56     # a first crom.system.yaml and pixi.toml
+[pc ~/ws] $ pixi lock                                                  # the environment the robot gets
+[pc ~/ws] $ crom doctor                                                # can the robot take it? what to change
+[pc ~/ws] $ crom deploy                                                # send, build, start, check
+[pc ~/ws] $ crom deploy status                                         # what runs there
+[pc ~/ws] $ crom deploy logs easynav -f                                # what it says
+[pc ~/ws] $ crom deploy rollback                                       # back to the release before
 ```
 
 A deploy of the CROM examples to the test machine of `tools/fake_robot` (see below),
@@ -579,12 +579,12 @@ they use. One deploy at a time goes to a machine.
 ## Starting from a robot: `crom deploy init`
 
 ```
-[pc] $ crom deploy init --list
+[pc ~/ws] $ crom deploy init --list
   kobuki       Kobuki base, a 2D lidar and EasyNav
   icreate3     iRobot Create 3 base with a Raspberry Pi, an RPLIDAR S2 and EasyNav
   turtlebot4   TurtleBot 4 (Create 3 base, Raspberry Pi 4, RPLIDAR) and EasyNav
   custom       any other robot: what runs on it is yours to write
-[pc] $ crom deploy init --robot icreate3 --ssh ir@192.168.1.56 --distro kilted
+[pc ~/ws] $ crom deploy init --robot icreate3 --ssh ir@192.168.1.56 --distro kilted
 ```
 
 It writes `crom.system.yaml` for the robot and, if there is none, a `pixi.toml` with ROS 2
@@ -623,10 +623,11 @@ would. `tools/fake_robot/e2e.sh <crom_examples>` deploys the examples to one, a 
 that does not come up after it, and rolls back by hand, checking each step:
 
 ```
-[pc] $ ssh-keygen -t ed25519 -f fake_key -N ''
-[pc] $ tools/fake_robot/start.sh fake_key.pub 2222
-[pc] $ export CROM_SSH_OPTIONS="-i $PWD/fake_key"      # extra ssh options for crom
-[pc] $ crom deploy init --robot custom --ssh crom@localhost:2222 --platform linux-64
+[pc ~/crom_ws/src/CROM] $ ssh-keygen -t ed25519 -f fake_key -N ''
+[pc ~/crom_ws/src/CROM] $ tools/fake_robot/start.sh fake_key.pub 2222
+[pc ~/crom_ws/src/CROM] $ export CROM_SSH_OPTIONS="-i $PWD/fake_key"      # extra ssh options for crom
+[pc ~/crom_ws/src/CROM] $ cd ~/ws
+[pc ~/ws] $ crom deploy init --robot custom --ssh crom@localhost:2222 --platform linux-64
 ```
 
 `FAKE_ROBOT_PLATFORM=linux/arm64 start.sh ...` makes it an arm64 machine (a Raspberry Pi),

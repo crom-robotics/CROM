@@ -569,8 +569,8 @@ mode is on `/crom/mode` too: `ros2 topic echo /crom/mode`.
 ## `crom sbom`
 
 ```
-[pc] $ crom sbom                                  # CROM itself: its crates
-[pc] $ crom sbom crom.system.yaml --machine robot -o robot.spdx.json
+[pc ~/ws] $ crom sbom                                  # CROM itself: its crates
+[pc ~/ws] $ crom sbom crom.system.yaml --machine robot -o robot.spdx.json
 robot.spdx.json: 579 packages (SPDX 2.3)
 ```
 
@@ -940,7 +940,7 @@ when it is set, as ROS 2 nodes do; `CROM_SECURITY_DIR` moves the files somewhere
 ## `crom shell`, `crom run`, `crom env`
 
 ```
-[pc] $ crom shell icreate3
+[pc ~/ws] $ crom shell icreate3
 crom shell: icreate3 (domain 0, router tls/192.168.1.56:7447, security on); exit to leave
 (crom@icreate3) $ ros2 node list
 /controller_node
