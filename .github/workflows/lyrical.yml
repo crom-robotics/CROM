@@ -1,0 +1,17 @@
+name: Lyrical
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: lyrical-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  colcon:
+    uses: ./.github/workflows/colcon.yml
+    with:
+      distro: lyrical

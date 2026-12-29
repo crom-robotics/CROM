@@ -1,0 +1,52 @@
+name: colcon
+
+# colcon build and test of every package in the image of one distribution of ROS 2; called by
+# the workflow of each distribution (rolling.yml, lyrical.yml, jazzy.yml), one badge each.
+on:
+  workflow_call:
+    inputs:
+      distro:
+        required: true
+        type: string
+
+env:
+  CROM_ROS: ${{ inputs.distro }}
+
+defaults:
+  run:
+    shell: runuser -u ci -- bash -c "export HOME=/home/ci PATH=/home/ci/.cargo/bin:$PATH && source /opt/ros/$CROM_ROS/setup.bash && bash -eo pipefail {0}"
+
+jobs:
+  colcon:
+    name: colcon build and test, ${{ inputs.distro }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: ros:${{ inputs.distro }}
+      # The CROM store lives in /dev/shm; Docker gives only 64 MB by default. Real time for
+      # the unprivileged user of the tests (SCHED_FIFO, locked memory): its tests run, not skip.
+      # The limits alone are not enough here (rtprio stays 0): root raises them, and PAM
+      # (runuser) gives them to the ci user, with these two capabilities.
+      options: --shm-size=2g --ulimit rtprio=99 --ulimit memlock=-1 --cap-add=SYS_NICE --cap-add=SYS_RESOURCE
+    steps:
+      - name: System packages
+        shell: bash
+        # openssl: the tests of TLS make their certificates with it (and fail without it).
+        run: apt-get update && apt-get install -y --no-install-recommends curl git gnat gprbuild openssl
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ros-setup
+      - name: Build
+        env:
+          # Here Ada must be built: without this, a missing compiler only skips it.
+          CROM_REQUIRE_ADA: "1"
+        # cargo from Ubuntu, as on the ROS buildfarm
+        run: colcon build --event-handlers console_direct+
+      - name: Test
+        run: |
+          colcon test --parallel-workers 1 --event-handlers console_direct+
+          colcon test-result --verbose
+      - name: The matrix and the acceptance examples (D-173)
+        if: always()
+        # Each cell and each example, passing, not applicable (and why) or open: what the tests said.
+        run: cat build/crom_matrix/matrix_*.txt build/crom_acceptance/acceptance.txt 2>/dev/null || true
+

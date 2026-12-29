@@ -7,6 +7,9 @@
 
 <p align="center">
   <a href="https://github.com/crom-robotics/CROM/actions/workflows/ci.yml"><img src="https://github.com/crom-robotics/CROM/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/crom-robotics/CROM/actions/workflows/rolling.yml"><img src="https://github.com/crom-robotics/CROM/actions/workflows/rolling.yml/badge.svg?branch=main" alt="Rolling"></a>
+  <a href="https://github.com/crom-robotics/CROM/actions/workflows/lyrical.yml"><img src="https://github.com/crom-robotics/CROM/actions/workflows/lyrical.yml/badge.svg?branch=main" alt="Lyrical"></a>
+  <a href="https://github.com/crom-robotics/CROM/actions/workflows/jazzy.yml"><img src="https://github.com/crom-robotics/CROM/actions/workflows/jazzy.yml/badge.svg?branch=main" alt="Jazzy"></a>
   <a href="https://codecov.io/gh/crom-robotics/CROM"><img src="https://codecov.io/gh/crom-robotics/CROM/branch/main/graph/badge.svg" alt="Coverage"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/status-early%20development-orange.svg" alt="Status: early development">
@@ -30,7 +33,6 @@
 </p>
 <p align="center">
   <a href="https://github.com/crom-robotics/CROM/commits/main"><img src="https://img.shields.io/github/last-commit/crom-robotics/CROM" alt="Last commit"></a>
-  <a href="https://github.com/crom-robotics/CROM/commits/main"><img src="https://img.shields.io/github/commit-activity/m/crom-robotics/CROM" alt="Commit activity"></a>
   <a href="https://github.com/crom-robotics/CROM/issues"><img src="https://img.shields.io/github/issues/crom-robotics/CROM" alt="Issues"></a>
   <a href="https://github.com/crom-robotics/CROM/pulls"><img src="https://img.shields.io/github/issues-pr/crom-robotics/CROM" alt="Pull requests"></a>
   <img src="https://img.shields.io/github/languages/top/crom-robotics/CROM" alt="Top language">

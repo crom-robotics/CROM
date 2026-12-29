@@ -25,10 +25,10 @@ defaults:
     shell: runuser -u ci -- bash -c "export HOME=/home/ci PATH=/home/ci/.cargo/bin:$PATH && source /opt/ros/$CROM_ROS/setup.bash && bash -eo pipefail {0}"
 
 jobs:
-  colcon:
-    name: colcon build and test
+  lint:
+    name: Format and lint
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     container: &container
       image: ros:rolling
       # The CROM store lives in /dev/shm; Docker gives only 64 MB by default. Real time for
@@ -36,6 +36,9 @@ jobs:
       # The limits alone are not enough here (rtprio stays 0): root raises them, and PAM
       # (runuser) gives them to the ci user, with these two capabilities.
       options: --shm-size=2g --ulimit rtprio=99 --ulimit memlock=-1 --cap-add=SYS_NICE --cap-add=SYS_RESOURCE
+    env:
+      RUST_TOOLCHAIN: stable
+      RUST_COMPONENTS: rustfmt clippy
     steps:
       - &apt
         name: System packages
@@ -44,121 +47,8 @@ jobs:
         run: apt-get update && apt-get install -y --no-install-recommends curl git gnat gprbuild openssl
       - &checkout
         uses: actions/checkout@v4
-      - &rosdep
-        name: ROS dependencies
-        shell: bash
-        run: |
-          # The image lags behind the repository: what rosdep adds must match what it has.
-          apt-get update && apt-get upgrade -y --no-install-recommends
-          rosdep update --rosdistro $CROM_ROS
-          rosdep install --from-paths . --ignore-src -y --rosdistro $CROM_ROS
-          # Rolling's rclpy needs a module of rosidl_generator_py 0.29 that the packages lack yet:
-          # add that one file, pinned. Does nothing once the packages agree.
-          source /opt/ros/$CROM_ROS/setup.bash
-          if [ "$CROM_ROS" = rolling ] && ! python3 -c 'import rosidl_generator_py.interface_base_classes' 2>/dev/null; then
-            d=$(python3 -c 'import os, rosidl_generator_py as m; print(os.path.dirname(m.__file__))')
-            curl -sSfL -o "$d/interface_base_classes.py" \
-              https://raw.githubusercontent.com/ros2/rosidl_python/0.29.0/rosidl_generator_py/rosidl_generator_py/interface_base_classes.py
-            echo "0c0bd3614c48e6be648d12cdfeffce817135c6229155f34b4e3c29352c859dd2  $d/interface_base_classes.py" | sha256sum -c
-            ros2 --help > /dev/null
-          fi
-      - &user
-        name: Unprivileged user, with Rust if the job asks for it
-        shell: bash
-        run: |
-          useradd --create-home --uid 1001 ci
-          chown -R ci:ci "$GITHUB_WORKSPACE"
-          # runuser opens a PAM session, which sets the limits of the user again: real time
-          # (SCHED_FIFO) and locked memory for it too, as the container has them.
-          printf 'ci - rtprio 99\nci - memlock unlimited\n' > /etc/security/limits.d/90-crom-ci.conf
-          # What real time this machine gives, to root and to ci (diagnosis of the RT tests).
-          for who in root ci; do
-            echo "$who: rtprio $(runuser -u $who -- bash -c 'ulimit -r') memlock $(runuser -u $who -- bash -c 'ulimit -l')"
-            runuser -u $who -- chrt -f 1 true && echo "$who: SCHED_FIFO ok" || echo "$who: SCHED_FIFO refused"
-          done
-          cat /sys/fs/cgroup/cpu.rt_runtime_us /proc/sys/kernel/sched_rt_runtime_us 2>/dev/null || true
-          grep -E "realtime priority|locked memory" /proc/1/limits /proc/self/limits || true
-          if [ -n "${RUST_TOOLCHAIN:-}" ]; then
-            components=(); for c in ${RUST_COMPONENTS:-}; do components+=(-c "$c"); done
-            runuser -u ci -- env HOME=/home/ci bash -c 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$@"' \
-              rustup "$RUST_TOOLCHAIN" "${components[@]}"
-          fi
-      - name: Build
-        env:
-          # Here Ada must be built: without this, a missing compiler only skips it.
-          CROM_REQUIRE_ADA: "1"
-        # cargo from Ubuntu, as on the ROS buildfarm
-        run: colcon build --event-handlers console_direct+
-      - name: Test
-        run: |
-          colcon test --parallel-workers 1 --event-handlers console_direct+
-          colcon test-result --verbose
-      - name: The matrix and the acceptance examples (D-173)
-        if: always()
-        # Each cell and each example, passing, not applicable (and why) or open: what the tests said.
-        run: cat build/crom_matrix/matrix_*.txt build/crom_acceptance/acceptance.txt 2>/dev/null || true
-
-  lyrical:
-    name: colcon build and test, Lyrical
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    # Aud-29: the LTS of 2026 besides Rolling. The same as the job of Rolling, in its image.
-    container:
-      image: ros:lyrical
-      options: --shm-size=2g --ulimit rtprio=99 --ulimit memlock=-1 --cap-add=SYS_NICE --cap-add=SYS_RESOURCE
-    env:
-      CROM_ROS: lyrical
-    steps:
-      - *apt
-      - *checkout
-      - *rosdep
-      - *user
-      - name: Build
-        env:
-          CROM_REQUIRE_ADA: "1"
-        run: colcon build --event-handlers console_direct+
-      - name: Test
-        run: |
-          colcon test --parallel-workers 1 --event-handlers console_direct+
-          colcon test-result --verbose
-
-  jazzy:
-    name: colcon build and test, Jazzy
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    # Aud-29: the LTS of 2024, the most used. The same as the job of Rolling, in its image.
-    container:
-      image: ros:jazzy
-      options: --shm-size=2g --ulimit rtprio=99 --ulimit memlock=-1 --cap-add=SYS_NICE --cap-add=SYS_RESOURCE
-    env:
-      CROM_ROS: jazzy
-    steps:
-      - *apt
-      - *checkout
-      - *rosdep
-      - *user
-      - name: Build
-        env:
-          CROM_REQUIRE_ADA: "1"
-        run: colcon build --event-handlers console_direct+
-      - name: Test
-        run: |
-          colcon test --parallel-workers 1 --event-handlers console_direct+
-          colcon test-result --verbose
-
-  lint:
-    name: Format and lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    container: *container
-    env:
-      RUST_TOOLCHAIN: stable
-      RUST_COMPONENTS: rustfmt clippy
-    steps:
-      - *apt
-      - *checkout
-      - *rosdep
-      - *user
+      - &setup
+        uses: ./.github/actions/ros-setup
       - name: Format
         run: |
           for pkg in crom crom_bench; do
@@ -200,8 +90,7 @@ jobs:
     steps:
       - *apt
       - *checkout
-      - *rosdep
-      - *user
+      - *setup
       - name: Test
         working-directory: crom
         run: cargo build -p crom-sys && cargo test --no-fail-fast --workspace
@@ -238,8 +127,7 @@ jobs:
           apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf \
             libc6-dev-arm64-cross libc6-dev-armhf-cross qemu-user
       - *checkout
-      - *rosdep
-      - *user
+      - *setup
       # D-31, Aud-28: a robot of 64-bit ARM, and one of 32-bit ARM (usize and atomics of
       # another width). libzenohc of those machines is not here: the daemon and the CLI are
       # checked, not linked; the shim of Zenoh is compiled with the compiler of each.
@@ -269,8 +157,7 @@ jobs:
     steps:
       - *apt
       - *checkout
-      - *rosdep
-      - *user
+      - *setup
       # D-114: the same sources give the same binaries, wherever they are built.
       - name: Build twice, in two places, and compare
         run: tools/reproducible.sh crom
@@ -293,8 +180,7 @@ jobs:
     steps:
       - *apt
       - *checkout
-      - *rosdep
-      - *user
+      - *setup
       # What the ROS buildfarm does: pinned versions, no network, vendored crates only
       - name: Core
         working-directory: crom
@@ -318,8 +204,7 @@ jobs:
     steps:
       - *apt
       - *checkout
-      - *rosdep
-      - *user
+      - *setup
       - name: Model against a reference
         working-directory: crom
         run: cargo test --manifest-path verify/Cargo.toml --test model --test ring_model
@@ -348,8 +233,7 @@ jobs:
     steps:
       - *apt
       - *checkout
-      - *rosdep
-      - *user
+      - *setup
       - name: cargo-fuzz
         run: cargo +nightly install cargo-fuzz --locked
       - name: Each target, 20 seconds
@@ -378,8 +262,7 @@ jobs:
         shell: bash
         run: apt-get install -y --no-install-recommends googletest g++ llvm
       - *checkout
-      - *rosdep
-      - *user
+      - *setup
       - name: AddressSanitizer and UBSan
         run: tools/sanitizers.sh address
       - name: ThreadSanitizer
@@ -398,8 +281,7 @@ jobs:
     steps:
       - *apt
       - *checkout
-      - *rosdep
-      - *user
+      - *setup
       - name: Measure
         run: tools/coverage_core.sh
 
@@ -414,8 +296,7 @@ jobs:
     steps:
       - *apt
       - *checkout
-      - *rosdep
-      - *user
+      - *setup
       - name: cargo-llvm-cov
         run: |
           curl -LsSf https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz \

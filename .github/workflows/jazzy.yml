@@ -1,0 +1,17 @@
+name: Jazzy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: jazzy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  colcon:
+    uses: ./.github/workflows/colcon.yml
+    with:
+      distro: jazzy
