@@ -90,14 +90,20 @@ for mode in "${modes[@]}"; do
   # test_watch is linked with libcrom_watch, test_fixtures compiles every installed type).
   g++ -std=c++17 "${cflags[@]}" -g -I"$gtest/include" -I"$gtest" -c "$gtest/src/gtest-all.cc" -o "$work/gtest-all.o"
   g++ -std=c++17 "${cflags[@]}" -g -I"$gtest/include" -c "$gtest/src/gtest_main.cc" -o "$work/gtest_main.o"
-  gen() { "$out/crom" generate cpp --out "$work/gen" "$@" > /dev/null; }
-  gen std_msgs/msg/String sensor_msgs/msg/Image geometry_msgs/msg/PoseWithCovariance \
-    rcl_interfaces/msg/ParameterDescriptor sensor_msgs/msg/NavSatStatus std_msgs/msg/Empty std_msgs/msg/ColorRGBA \
-    example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci geometry_msgs/msg/PointStamped \
-    geometry_msgs/msg/PoseStamped geometry_msgs/msg/Vector3Stamped geometry_msgs/msg/QuaternionStamped \
-    geometry_msgs/msg/TransformStamped geometry_msgs/msg/WrenchStamped geometry_msgs/msg/PoseWithCovarianceStamped \
-    geometry_msgs/msg/Twist
-  for t in test_cdr test_api test_smart_ptr test_tf_parity; do
+  # The packages the tests include, and those their types contain: every one, never a list to keep.
+  tests=(test_cdr test_api test_smart_ptr test_tf_parity)
+  todo=$(for t in "${tests[@]}"; do grep -ohE '#include "crom/[a-z0-9_]+/(msg|srv|action)/' "$root/crom_cpp/test/$t.cpp"; done | cut -d/ -f2 | sort -u)
+  made=" "
+  while [ -n "$todo" ]; do
+    next=""
+    for pkg in $todo; do
+      case "$made" in *" $pkg "*) continue ;; esac
+      made="$made$pkg "
+      next="$next $("$out/crom" generate cpp --out "$work/gen" --package "$pkg")"
+    done
+    todo=$next
+  done
+  for t in "${tests[@]}"; do
     g++ -std=c++17 "${cflags[@]}" -g -fno-omit-frame-pointer -I"$root/crom_cpp/include" "${inc[@]}" -I"$work/gen" \
       -I"$gtest/include" -DCROM_TF2_FIXTURES="\"$root/crom/crates/crom/tests/fixtures/tf2_parity.txt\"" \
       "$root/crom_cpp/test/$t.cpp" "$work/gtest-all.o" "$work/gtest_main.o" "${link[@]}" -pthread -o "$work/$t"

@@ -23,7 +23,7 @@ export function cycle(over: Partial<CycleStatus> = {}): CycleStatus {
   return {
     state: 'running', lifecycle: 'active', rt_priority: null, period: 0.01, deadline: 0.01, cycle: 100, steps: 99, held: 1, withheld: 0, late_cause: null, late_cause_s: 0,
     deadline_misses: 0, skipped: 0, last_step: 24e-6, max_step: 34e-6, last_late: 1e-6, max_late: 5e-6, lock_waits: 0,
-    lock_max_wait: 0, lock_max_hold: 0, allocations: null, lost: 0, busy: 0, cause: null, role: null, ...over,
+    lock_max_wait: 0, lock_max_hold: 0, allocations: null, lost: 0, console_lost: 0, busy: 0, cause: null, role: null, ...over,
   };
 }
 

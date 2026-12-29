@@ -2339,8 +2339,8 @@ unsafe extern "C" fn half_paint(user: *mut c_void) {
 // is recovered; poisoning from outside its body is refused.
 #[test]
 fn a_guarded_state_left_half_done_is_poisoned_until_recovered() {
-    let mut guarded = null_mut();
-    assert_eq!(unsafe { crom_guarded_create(c"poisoned".as_ptr(), &mut guarded) }, CROM_OK);
+    let (name, mut guarded) = (c("poisoned"), null_mut());
+    assert_eq!(unsafe { crom_guarded_create(name.as_ptr(), &mut guarded) }, CROM_OK);
     let shared = sharing(0);
     shared.guarded.store(guarded as u64, Ordering::SeqCst);
     let user = &shared as *const Sharing as *mut c_void;
