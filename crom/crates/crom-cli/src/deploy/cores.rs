@@ -331,9 +331,23 @@ pub fn core(system: &System, machine: &Machine, process: &str, to: Option<&Path>
     std::fs::write(&list, files.iter().map(|f| format!("{f}\n")).collect::<String>())
         .map_err(|e| format!("cannot write {}: {e}", list.display()))?;
     std::fs::create_dir_all(&sysroot).map_err(|e| format!("cannot make {}: {e}", sysroot.display()))?;
-    // Every file as it is there, under the same path: gdb's sysroot.
+    // Every file as it is there, under the same path: gdb's sysroot. With the links that lead
+    // to them (`/lib`, a library by its soname): the loader of the process named them so.
+    let links = remote::script(&target, &links_script(machine, &files), Duration::from_secs(300))
+        .map_err(|e| format!("core: {e}"))?;
+    let mut found_links: Vec<String> =
+        links.stdout.lines().filter(|l| l.starts_with('/')).map(str::to_string).collect();
+    found_links.sort();
+    found_links.dedup();
+    let _ = std::fs::write(dir.join("links.txt"), found_links.iter().map(|l| format!("{l}\n")).collect::<String>());
+    let mut wanted = files.clone();
+    wanted.extend(found_links);
+    std::fs::write(&list, wanted.iter().map(|f| format!("{f}\n")).collect::<String>())
+        .map_err(|e| format!("cannot write {}: {e}", list.display()))?;
     let files_from = format!("--files-from={}", list.display());
     fetch(&target, &["/".to_string()], &sysroot, &[files_from, "--ignore-missing-args".to_string()])?;
+    std::fs::write(&list, files.iter().map(|f| format!("{f}\n")).collect::<String>())
+        .map_err(|e| format!("cannot write {}: {e}", list.display()))?;
     // Taken: what was made to bring it, and apport's file, which keeps it from keeping the next.
     if !found.remove.is_empty() {
         let quoted: Vec<String> = found.remove.iter().map(|r| format!("'{}'", r.replace('\'', "'\\''"))).collect();
@@ -352,7 +366,7 @@ pub fn core(system: &System, machine: &Machine, process: &str, to: Option<&Path>
     };
     Ok(format!(
         "the core of {process} on {} ({how}), with the {} files it had loaded, is in {}\nread it with:\n  \
-         gdb-multiarch -ex 'set sysroot {}' {}{} {}\n",
+         gdb-multiarch -iex 'set sysroot {}' {}{} {}\n",
         machine.name,
         files.len(),
         dir.display(),
@@ -361,6 +375,40 @@ pub fn core(system: &System, machine: &Machine, process: &str, to: Option<&Path>
         program,
         local_core.display()
     ))
+}
+
+// The other names on the machine of `files`, as the loader of the process named them: the
+// links at the top of its root (`/lib64` to `usr/lib64`); every link that resolves to one
+// of the files, in the directories those lead to, in the directories of the files and in
+// the environment of the release; and, in that environment, every hard link to one (its
+// files are hard links to its packages, and a core names one of the names). In bulk.
+fn links_script(machine: &Machine, files: &[String]) -> String {
+    let list: String = files.iter().filter(|f| !f.contains('\n')).map(|f| format!("{f}\n")).collect();
+    format!(
+        r#"root={root}
+list=$(mktemp); want=$(mktemp); links=$(mktemp); resolved=$(mktemp)
+cat > "$list" <<'CROM_FILES'
+{list}CROM_FILES
+cp "$list" "$want"
+env=$(readlink -f "$root/current/env" 2>/dev/null)
+# Hard links first: a link by a soname may lead to one of them.
+if [ -n "$env" ]; then
+  while read -r f; do stat -c '%d:%i' -- "$f" 2>/dev/null; done < "$list" > "$resolved"
+  find "$env" -type f -links +1 -printf '%D:%i %p\n' 2>/dev/null | awk 'NR == FNR {{ want[$0]; next }} ($1 in want) {{ sub(/^[^ ]* /, ""); print }}' "$resolved" - | tee -a "$want"
+fi
+top=$(find / -maxdepth 1 -type l 2>/dev/null)
+echo "$top"
+{{
+  for l in $top; do find "$(readlink -f "$l")" -maxdepth 1 -type l -print0 2>/dev/null; done
+  sed 's|/[^/]*$||' "$want" | sort -u | while read -r d; do find "$d" -maxdepth 1 -type l -print0 2>/dev/null; done
+  [ -n "$env" ] && find "$env" -type l -print0 2>/dev/null
+}} > "$links"
+xargs -0 -r realpath -m -- < "$links" > "$resolved" 2>/dev/null
+tr '\0' '\n' < "$links" | paste - "$resolved" | awk -F'\t' 'NR == FNR {{ want[$0]; next }} ($2 in want) {{ print $1 }}' "$want" -
+rm -f "$list" "$want" "$links" "$resolved"
+"#,
+        root = shell_root(machine),
+    )
 }
 
 // Brings `from` (paths on the machine) to `to` here, with rsync.

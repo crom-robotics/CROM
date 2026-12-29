@@ -14238,7 +14238,10 @@ and one that leaves nothing cannot be root-caused.
    deploy logs <process>` ends with the same line.
 4. **The core comes to this computer.** `crom deploy core <process> [--to DIR]` brings the
    newest core of that process, with every file it had loaded, read from the core itself (its
-   `NT_FILE` note), under the same paths (`sysroot/`). Then `gdb-multiarch` reads it here, for
+   `NT_FILE` note), under the same paths (`sysroot/`), and the other names the loader knew
+   them by: the links at the top of the root (`/lib64`), a library by its soname, and the hard
+   links of the release's environment to its packages (a core names one name of a file with
+   several, and gdb looks for the loader's). Then `gdb-multiarch` reads it here, for
    the robot's processor (`crom deploy core` prints the line to run). The core is the one
    near the crash systemd said; a program the unit started (as `ros2 run` starts one) dumps
    core without such a line, and then it is the newest since the release was made, said as
@@ -14249,7 +14252,7 @@ and one that leaves nothing cannot be root-caused.
 right, and the apport setting is written only when apport is the pattern. `crom deploy status`
 reads systemd's `core-dump` result. On the fake robot, a process that receives SIGSEGV leaves a
 core, `crom deploy status` says so, and `crom deploy core` brings it with its binary, and gdb
-reads its stack. The fake robot shares the kernel of this computer, so its core pattern is
+reads its stack with every library loaded. The fake robot shares the kernel of this computer, so its core pattern is
 this computer's: the test says which kind it met, and it covers the others with the doctor's
 reading of each.
 

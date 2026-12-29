@@ -533,15 +533,17 @@ systemd-coredump, or by apport, which `crom deploy` lets keep these programs too
 ```
 [pc ~/ws] $ crom deploy status
   ...
-  ! easynav dumped core (SEGV) at 2026-12-29T19:37:26+01:00: crom deploy core easynav
-[pc ~/ws] $ crom deploy core easynav
-the core of easynav on robot (it died of SEGV at 1798569446, the clock of the machine), with the 212 files it had loaded, is in crom-cores/robot-easynav-1798569446
+  ! talker dumped core (SEGV) at 2026-12-29T20:13:24+00:00: crom deploy core talker
+[pc ~/ws] $ crom deploy core talker
+the core of talker on fakebot (it died of SEGV at 1798576580, the clock of the machine), with the 77 files it had loaded, is in crom-cores/fakebot-talker-1798576580
 read it with:
-  gdb-multiarch -ex 'set sysroot crom-cores/robot-easynav-1798569446/sysroot' crom-cores/robot-easynav-1798569446/sysroot/home/crom/crom/envs/.../lib/easynav_system/system_main crom-cores/robot-easynav-1798569446/core
+  gdb-multiarch -iex 'set sysroot crom-cores/fakebot-talker-1798576580/sysroot' crom-cores/fakebot-talker-1798576580/sysroot/home/crom/crom/envs/robot-linux-64-a409669037038b26/.pixi/envs/default/bin/python3.14 crom-cores/fakebot-talker-1798576580/core
 ```
 
 `crom deploy core` brings the core with every file the process had loaded, read from the core
-itself, under the same paths: gdb reads it here, for the processor of the robot. A program a
+itself, under the same paths, and the other names the loader knew them by (the links at the
+top of the root, a library by its soname, the hard links of the environment to its packages):
+gdb reads it here, for the processor of the robot, with every library and its lines. A program a
 process started (as `ros2 run` starts one) dumps core without systemd saying so: then it is the
 newest core since the release was made. Crom Manager says which process dumped core too.
 

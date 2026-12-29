@@ -164,8 +164,8 @@ case "$pattern" in
     check "with the files it had loaded" bash -c "test -s '$WORK/core-talker/files.txt' && test -e '$WORK/core-talker/sysroot'\$(head -n 1 '$WORK/core-talker/files.txt')"
     if command -v gdb >/dev/null; then
       program="$WORK/core-talker/sysroot$(head -n 1 "$WORK/core-talker/files.txt")"
-      deadline 120 gdb -q -batch -ex "set sysroot $WORK/core-talker/sysroot" -ex bt "$program" "$WORK/core-talker/core" > gdb.txt 2>&1
-      check "and gdb reads its stack" grep -q "^#0 " gdb.txt
+      deadline 120 gdb -q -batch -iex "set sysroot $WORK/core-talker/sysroot" -iex "set debuginfod enabled off" -ex bt "$program" "$WORK/core-talker/core" > gdb.txt 2>&1
+      check "and gdb reads its stack, with the libraries it had" bash -c "grep -q '^#0 ' gdb.txt && ! grep -q 'Could not load shared library symbols' gdb.txt"
     fi ;;
   *) check "a machine that keeps no core says so" grep -q "no core of talker" core.log ;;
 esac
