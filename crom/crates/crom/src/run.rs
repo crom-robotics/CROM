@@ -5142,9 +5142,11 @@ mod origin_tests {
             assert_eq!(a.mono_ns(t), b.mono_ns(t));
             assert_eq!(a.mono_ns(t) - a.mono_ns(now), k * 37_000);
         }
-        // An instant from before the origin of the process too.
-        if let Some(long_ago) = now.checked_sub(Duration::from_secs(3600)) {
-            assert_eq!(b.mono_ns(now) - b.mono_ns(long_ago), 3_600_000_000_000);
+        // An instant from before the origin of the process too, after the clock began (a
+        // machine of the CI may have started less than an hour ago).
+        let back = Duration::from_nanos(b.mono_ns(now) / 2).min(Duration::from_secs(3600));
+        if let Some(long_ago) = now.checked_sub(back) {
+            assert_eq!(b.mono_ns(now) - b.mono_ns(long_ago), back.as_nanos() as u64);
         }
     }
 }
