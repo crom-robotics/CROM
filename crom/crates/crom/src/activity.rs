@@ -213,11 +213,10 @@ struct Running(Arc<Owner>);
 impl Running {
     fn enter(owner: &Arc<Owner>) -> Self {
         CURRENT.with(|c| c.set(owner.id));
-        if owner.several.load(Ordering::Acquire) {
-            if let Some(of) = &owner.of {
-                AMONG_SEVERAL.with(|a| *a.borrow_mut() = Some(of.clone()));
-            }
-        }
+        // Set also when alone: its first use in a thread registers its destructor (libc
+        // allocates), which must happen here and not in a step that writes an output.
+        let among = if owner.several.load(Ordering::Acquire) { owner.of.clone() } else { None };
+        AMONG_SEVERAL.with(|a| *a.borrow_mut() = among);
         owner.thread.store(crom_shm::PiLock::this_thread(), Ordering::Release);
         owner.running.store(true, Ordering::Release);
         Running(owner.clone())

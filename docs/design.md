@@ -2938,6 +2938,12 @@ the program's name and no other. A `crom_ros2` program whose `rclcpp` or `rclpy`
 program's name shows two nodes of one name, as ROS 2 does for two nodes named alike; giving
 the ROS 2 node another name avoids it.
 
+**Found while building it.** The first write of an output that no activity names, from a
+step of a component that runs one activity, touched a thread-local of the run for the first
+time in that thread, and glibc allocated to register its destructor: `test_watch.cpp` counted
+it (the Rust allocator does not see what libc allocates). The thread of an activity now sets it
+when it starts (`Running::enter`), before any step.
+
 **What it replaces.** `Component::process_logger` (`log.rs`); the rule "a hidden component has
 no `/rosout`" (`component.rs`); the paragraphs that said the process is out of the graph of ROS 2.
 
