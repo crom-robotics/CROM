@@ -180,12 +180,21 @@ struct Machine {
     dir: PathBuf,
 }
 
+// As the init of a container that never collects orphans (that of the CI): what a deploy
+// leaves orphaned stays a zombie here, and nothing of a deploy may wait for it to go.
+fn orphans_stay_zombies() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: a plain system call with valid arguments, for this test process only.
+    ONCE.call_once(|| assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }, 0));
+}
+
 impl Machine {
     fn new() -> Self {
         Self::with(SYSTEM)
     }
 
     fn with(system: &str) -> Self {
+        orphans_stay_zombies();
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("crom-deploy-machine-{}-{n}", std::process::id()));

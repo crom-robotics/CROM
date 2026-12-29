@@ -344,14 +344,25 @@ pub fn long_script_live(
     poll_job(target, root, name, deadline, far, &mut |said| on(Heard { lines: said, any: true }))
 }
 
-/// The script that follows job `name` as it writes, until it ends; then its exit code and,
-/// read whole, its output (see [`ended_job`]). What tail shows is for the eyes only: it may
-/// stop short (a watch the system refuses, a writer gone before its last lines were read).
+/// The script that follows job `name` as it writes, until it ends (its exit written, or it
+/// no longer lives: a zombie nobody collects, as in a container without init, does not). The
+/// shell itself shows what is new every 0.2 s with commands that end at once: nothing of it
+/// outlives it when it is killed (a link cut), where a `tail -F` would hold the session open
+/// and wait for ever. Then the exit code and, read whole, the output (see [`ended_job`]).
+/// What it shows is for the eyes only: it may stop short.
 pub fn follow_script(root: &str, name: &str) -> String {
     format!(
         "root={root}\njob=\"$root/jobs/{name}\"\n\
          for _ in $(seq 50); do [ -s \"$job/pid\" ] && break; sleep 0.2; done\n\
-         tail -n +1 -F --pid=\"$(cat \"$job/pid\")\" \"$job/out\"\n\
+         pid=\"$(cat \"$job/pid\" 2>/dev/null)\"\n\
+         shown=0\n\
+         while :; do\n\
+         size=$(stat -c %s \"$job/out\" 2>/dev/null || echo 0)\n\
+         if [ \"$size\" -gt \"$shown\" ]; then tail -c +$((shown + 1)) \"$job/out\" | head -c $((size - shown)); shown=$size; fi\n\
+         [ -e \"$job/exit\" ] && break\n\
+         [ -n \"$pid\" ] && {JOB_ALIVE} \"$pid\" || break\n\
+         sleep 0.2\n\
+         done\n\
          [ -e \"$job/exit\" ] && {{ echo; echo \"{EXIT}$(cat \"$job/exit\")\"; cat \"$job/out\"; }}\n"
     )
 }
