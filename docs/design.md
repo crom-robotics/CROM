@@ -11219,7 +11219,13 @@ and the runtime disagreeing about the same cycle. The causes were in how CROM wa
 
 ### 16.23 Deterministic tests: the engine on virtual time (D-190)
 
-**Status.** Designed and accepted for 1.0 (fmrico 2026-12-29). Not implemented yet.
+**Status.** Divided (fmrico 2026-12-29). Item 6, the isolation of the tests, is for 1.0. Items
+1 to 5, virtual time, come after 1.0: the flaky tests met so far were real defects at the
+boundary with the system (a race of an exiting writer, an inherited seccomp filter, zombies in a
+container), which tests on the real clock found and virtual time would not have; the tests of
+D-191 were made deterministic by waiting for facts, the rule of 16.18; and virtual time means
+changing 119 readings of the clock in the engine, `run.rs` above all, just before 1.0. Until
+then, a test of time that is touched is made to wait for facts. Not implemented yet.
 
 **The problem.** The protocols are verified deterministically and exhaustively: models,
 every interleaving with loom, Miri, fuzzing (16.18). The layer above them, the engine of
