@@ -36,6 +36,15 @@ and bash. What runs there comes from the `pixi.lock` of your workspace: its pack
 the platform of the robot are sent and installed there by `pixi`, which deploy brings. On
 your computer you need `pixi`, `curl`, `ssh` and `rsync`.
 
+The programs need no CROM: a process is any command (`ros2 run`, `ros2 launch`, a script, a
+binary), and everything in this page works for it: signed releases, rollback, systemd
+units, `restart:`, `realtime:`/`nice:`, `cpus:`, `memory:`, `crom doctor`, crash cores and
+`crom shell`. The one part of CROM a release always runs is `cromd`: the workspace brings
+CROM, in `src/` or in the environment, or the unit of the daemon fails with "cromd not
+found". What needs CROM components is what CROM knows inside them: `schedule:`, `modes:`,
+`budgets:`, `sections:` and the chains and contracts of `crom check` (topics that ROS 2
+programs write go in `external:`).
+
 ## The description: `crom.system.yaml`
 
 At the root of the workspace, next to `pixi.toml`:
