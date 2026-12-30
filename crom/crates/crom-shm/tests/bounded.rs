@@ -40,45 +40,71 @@ fn flat_out(mut writer: Writer, capacity: usize, done: Arc<AtomicBool>) -> std::
     })
 }
 
-// Every try overtaken: nothing pinned, not even what was pinned before. A word moved on
-// at every instant by another thread overtakes one try often.
+// Every try overtaken: nothing pinned, not even what was pinned before. Each load says what
+// a writer publishing between every two of them would leave: no race to lose.
 #[test]
 fn a_bounded_pin_overtaken_every_time_pins_nothing() {
-    let latest = Arc::new(AtomicU64::new(protocol::pack(1, 0)));
     let hazard = AtomicU64::new(3);
-    let done = Arc::new(AtomicBool::new(false));
-    let mover = {
-        let (latest, done) = (Arc::clone(&latest), Arc::clone(&done));
-        std::thread::spawn(move || {
-            let mut seq = 1u64;
-            while !done.load(Ordering::Relaxed) {
-                seq += 1;
-                latest.store(protocol::pack(seq, (seq % 4) as u32), Ordering::SeqCst);
-            }
-        })
-    };
-    let (mut overtaken, mut pinned) = (0u64, 0u64);
-    let start = Instant::now();
-    while (overtaken == 0 || pinned == 0) && start.elapsed() < Duration::from_secs(20) {
-        match protocol::pin_within(&latest, &hazard, 1) {
-            Err(Overtaken) => {
-                overtaken += 1;
-                assert_eq!(hazard.load(Ordering::SeqCst), NO_HAZARD);
-            }
-            Ok((Some(word), retries)) => {
-                pinned += 1;
-                assert_eq!(retries, 0);
-                assert_eq!(hazard.load(Ordering::SeqCst), u64::from(protocol::idx_of(word)));
-            }
-            Ok((None, _)) => unreachable!("something was published"),
-        }
+    for attempts in [1, 2, BOUNDED_ATTEMPTS] {
+        let mut seq = 1u64;
+        let moving = || {
+            seq += 1;
+            protocol::pack(seq, (seq % 4) as u32)
+        };
+        assert_eq!(protocol::pin_within_by(moving, &hazard, attempts), Err(Overtaken));
+        assert_eq!(hazard.load(Ordering::SeqCst), NO_HAZARD);
+        // Two loads a try: the first and its validation.
+        assert_eq!(seq, 1 + 2 * attempts);
+        hazard.store(3, Ordering::SeqCst);
     }
-    done.store(true, Ordering::SeqCst);
-    mover.join().unwrap();
-    assert!(overtaken > 0 && pinned > 0, "overtaken {overtaken}, pinned {pinned}");
+    // Overtaken twice, then still: pinned at the third try, two retries said.
+    let mut loads = 0u64;
+    let settling = || {
+        loads += 1;
+        protocol::pack(loads.min(5), 2)
+    };
+    assert_eq!(protocol::pin_within_by(settling, &hazard, 3), Ok((Some(protocol::pack(5, 2)), 2)));
+    assert_eq!(hazard.load(Ordering::SeqCst), 2);
+    // The same with one try less: busy, nothing pinned.
+    let mut loads = 0u64;
+    let settling = || {
+        loads += 1;
+        protocol::pack(loads.min(5), 2)
+    };
+    assert_eq!(protocol::pin_within_by(settling, &hazard, 2), Err(Overtaken));
+    assert_eq!(hazard.load(Ordering::SeqCst), NO_HAZARD);
+    // Nothing published: nothing pinned, at the first load.
+    assert_eq!(protocol::pin_within_by(|| 0, &hazard, 1), Ok((None, 0)));
     // At least one try, whatever is asked.
     let quiet = AtomicU64::new(protocol::pack(5, 2));
     assert_eq!(protocol::pin_within(&quiet, &hazard, 0), Ok((Some(protocol::pack(5, 2)), 0)));
+}
+
+// A reader told that its next reads are overtaken: each of them busy after every try, nothing
+// pinned, the retries counted; then it reads what is there. A read without bound ignores it.
+#[test]
+fn a_reader_overtaken_on_purpose_is_busy_for_as_many_reads() {
+    let dir = TestDir::new("overtaken");
+    let mut writer = Writer::create(dir.path(), "/o", &HASH, WriterConfig::new(64, 2)).unwrap();
+    let mut reader = Reader::connect(dir.path(), "/o", &HASH).unwrap();
+    assert!(!reader.helped());
+    writer.set(b"first", 1).unwrap();
+    let seq = writer.set(b"second", 2).unwrap();
+    assert_eq!(reader.try_get_bounded().unwrap().unwrap().seq(), seq);
+    reader.release();
+    reader.overtake_reads_for_tests(2);
+    for _ in 0..2 {
+        let before = reader.retries();
+        assert!(matches!(reader.try_get_bounded(), Err(Error::Busy)));
+        assert!(reader.current().is_none(), "a busy read pins nothing");
+        assert_eq!(reader.retries() - before, BOUNDED_ATTEMPTS);
+    }
+    assert_eq!(reader.try_get_bounded().unwrap().unwrap().bytes(), b"second");
+    reader.release();
+    reader.overtake_reads_for_tests(1);
+    assert_eq!(reader.try_get().unwrap().unwrap().bytes(), b"second");
+    reader.release();
+    assert!(matches!(reader.try_get_bounded(), Err(Error::Busy)));
 }
 
 // A bounded reader of a writer publishing flat out: every read takes at most

@@ -1617,8 +1617,11 @@ Both answered below.
   wait-free); `run.rs` (SR-32); `crom check` (CK-19, CK-78); every binding. `rt_churn` reads, in
   its real-time chain (`Realtime::Required`), an elastic writer at 10 kHz like a busy `/tf` and
   one whose messages grow from 64 bytes to 64 KiB like a writer of the gateway: quick run, 0 late
-  cycles, 0 busy reads, the longest read of either 8 us. A busy read is forced in the tests of
-  `crom` with one try (`Reader::bound_reads_for_tests`, never more than the bound).
+  cycles, 0 busy reads, the longest read of either 8 us. A busy read is a fact of the tests, not a
+  race they may lose (D-190): `protocol::pin_within_by` is `pin_within` with `latest` read by a
+  function, so a test says what each load sees, and `Reader::overtake_reads_for_tests(n)` (and
+  `In::overtake_reads_for_tests`) makes the next `n` bounded reads see a publication between
+  every two loads, through every step of a real read.
 
 ### 5.21 A writer of a domain file waits in the kernel (D-188)
 

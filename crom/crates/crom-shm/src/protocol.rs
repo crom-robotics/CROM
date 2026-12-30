@@ -210,9 +210,19 @@ pub const BOUNDED_ATTEMPTS: u64 = 16;
 /// [`pin_counted`] that tries at most `attempts` times (at least once): [`Overtaken`] when
 /// a publication came in between every time, with nothing pinned.
 pub fn pin_within(latest: &AtomicU64, hazard: &AtomicU64, attempts: u64) -> Result<(Option<u64>, u64), Overtaken> {
+    pin_within_by(|| latest.load(SeqCst), hazard, attempts)
+}
+
+/// [`pin_within`] with `latest` read by `load`: the same steps, so that a test can say what
+/// each load sees (a publication between every two of them) instead of racing a writer.
+pub fn pin_within_by(
+    mut load: impl FnMut() -> u64,
+    hazard: &AtomicU64,
+    attempts: u64,
+) -> Result<(Option<u64>, u64), Overtaken> {
     let mut retries = 0;
     loop {
-        let word = latest.load(SeqCst);
+        let word = load();
         if seq_of(word) == 0 {
             hazard.store(NO_HAZARD, SeqCst);
             return Ok((None, retries));
@@ -220,7 +230,7 @@ pub fn pin_within(latest: &AtomicU64, hazard: &AtomicU64, attempts: u64) -> Resu
         hazard.store(u64::from(idx_of(word)), SeqCst);
         barrier();
         // Validation: the buffer was still the latest after the hazard was visible.
-        if latest.load(SeqCst) == word {
+        if load() == word {
             return Ok((Some(word), retries));
         }
         retries += 1;

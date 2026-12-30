@@ -1729,6 +1729,13 @@ impl RawIn {
         self.sources.busy
     }
 
+    // See `In::overtake_reads_for_tests`.
+    pub(crate) fn overtake_reads_for_tests(&mut self, reads: u64) {
+        for source in &mut self.sources.list {
+            source.reader.overtake_reads_for_tests(reads);
+        }
+    }
+
     /// See [`crate::run::Port::between_cycles`]: the look at /proc a step does not make,
     /// and, for a real-time cycle, the writers the discoverer prepared (D-170).
     pub(crate) fn between_cycles(&mut self) {
@@ -2434,6 +2441,14 @@ impl<T: Message> In<T> {
     /// freshness as for a sample that did not come.
     pub fn busy(&self) -> u64 {
         self.inner.raw.busy()
+    }
+
+    /// For tests: a publication overtakes every try of the next `reads` real-time reads of
+    /// each writer it reads now that gives it no help, so that a busy read is a fact of the
+    /// test, not a race it may lose (D-177).
+    #[doc(hidden)]
+    pub fn overtake_reads_for_tests(&mut self, reads: u64) {
+        self.inner.raw.overtake_reads_for_tests(reads);
     }
 
     /// Calls `f` with the new value of every writer of the topic and returns how many there

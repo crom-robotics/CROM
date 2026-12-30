@@ -109,6 +109,8 @@ pub struct Reader {
     token: u64,
     // How long a message of its writer is good for after its publication (Aud-8); 0: ever.
     valid_for_ns: u64,
+    // For tests: how many of its next bounded reads a publication overtakes at every try.
+    overtaken: u64,
 }
 
 // The samples a reader lent, and the bell that rings when one comes back.
@@ -203,9 +205,6 @@ impl AsRef<Reader> for Reader {
         self
     }
 }
-
-// The tries of a bounded read (D-177): the core's bound; fewer only in tests.
-static BOUNDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(protocol::BOUNDED_ATTEMPTS);
 
 impl Reader {
     /// How long [`Reader::connect`] waits for the writer to take the reader (D-170).
@@ -329,6 +328,7 @@ impl Reader {
             held: Arc::default(),
             token: protocol::NO_TOKEN,
             valid_for_ns,
+            overtaken: 0,
         })
     }
 
@@ -380,7 +380,23 @@ impl Reader {
         let haz = self.hazard.view::<HazHeader>(0);
         let latest = &self.data.view::<DataHeader>(0).latest;
         if self.index >= self.geometry.help_entries {
-            return protocol::pin_within(latest, &haz.hazard, attempts).map_err(|protocol::Overtaken| {
+            let pinned = if attempts != u64::MAX && self.overtaken > 0 {
+                // As a writer that publishes between every two loads: each try sees a newer word.
+                self.overtaken -= 1;
+                let mut newer = 0;
+                protocol::pin_within_by(
+                    || {
+                        let word = latest.load(SeqCst);
+                        newer += 1;
+                        protocol::pack(protocol::seq_of(word) + newer, protocol::idx_of(word))
+                    },
+                    &haz.hazard,
+                    attempts,
+                )
+            } else {
+                protocol::pin_within(latest, &haz.hazard, attempts)
+            };
+            return pinned.map_err(|protocol::Overtaken| {
                 haz.retries.fetch_add(attempts, Relaxed);
                 Error::Busy
             });
@@ -405,14 +421,15 @@ impl Reader {
     /// publication overtook every try. Nothing is pinned then, the sample read before
     /// included.
     pub fn try_get_bounded(&mut self) -> Result<Option<Sample<'_>>> {
-        self.try_get_within(BOUNDED.load(Relaxed))
+        self.try_get_within(protocol::BOUNDED_ATTEMPTS)
     }
 
-    /// For tests: bounded reads try `attempts` times (1 to [`protocol::BOUNDED_ATTEMPTS`],
-    /// never more), so that a busy read is seen without a writer faster than any real one.
+    /// For tests: a publication overtakes every try of its next `reads` bounded reads of a
+    /// writer that gives it no help, so that a busy read is a fact of the test, not a race
+    /// it may lose. The read goes through every step of a real one.
     #[doc(hidden)]
-    pub fn bound_reads_for_tests(attempts: u64) {
-        BOUNDED.store(attempts.clamp(1, protocol::BOUNDED_ATTEMPTS), Relaxed);
+    pub fn overtake_reads_for_tests(&mut self, reads: u64) {
+        self.overtaken = reads;
     }
 
     fn try_get_within(&mut self, attempts: u64) -> Result<Option<Sample<'_>>> {

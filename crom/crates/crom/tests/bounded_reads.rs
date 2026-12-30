@@ -127,11 +127,10 @@ fn wait_for(flag: &AtomicBool) {
 
 // A real-time input under a writer that writes continuously from another core: every read
 // ends after a bounded number of tries; one overtaken at every try is busy, counted, and the
-// input keeps what it held (D-177).
+// input keeps what it held (D-177). Three reads are overtaken on purpose: the busy reads are
+// a fact of the test, not a race with the writer it may lose.
 #[test]
 fn a_real_time_input_under_a_writer_that_never_stops_counts_its_busy_reads_and_keeps_its_value() {
-    // One try: a writer of this test, slower than the store's own, overtakes it often enough.
-    crom_shm::Reader::bound_reads_for_tests(1);
     let t = TestDomain::new();
     let done = Arc::new(AtomicBool::new(false));
     let first = Arc::new(AtomicBool::new(false));
@@ -141,24 +140,28 @@ fn a_real_time_input_under_a_writer_that_never_stops_counts_its_busy_reads_and_k
     let mut input = c.connect_in::<Text>("/fast").unwrap();
     // As a real-time cycle readies it: reads in a bounded number of tries from now on.
     input.prepare_realtime().unwrap();
-    let (mut reads, mut worst) = (0u64, Duration::ZERO);
+    // The first value, once its writer took the reader.
     let start = Instant::now();
-    while (input.busy() == 0 || start.elapsed() < Duration::from_secs(1)) && start.elapsed() < Duration::from_secs(20) {
+    while input.get().unwrap().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "the writer never took the reader");
+        input.between_cycles();
+    }
+    input.overtake_reads_for_tests(3);
+    let (mut reads, mut worst) = (0u64, Duration::ZERO);
+    while reads < 10_000 {
         input.between_cycles();
         let at = Instant::now();
         let held = input.get().unwrap().is_some();
         worst = worst.max(at.elapsed());
         reads += 1;
-        // The first read may come before the writer was taken; once read, a value stays.
-        if reads > 1000 {
-            assert!(held, "the input lost its value");
-        }
+        assert!(held, "the input lost its value at read {reads}");
     }
     done.store(true, Ordering::SeqCst);
     let written = writer.join().unwrap();
     let busy = input.busy();
     println!("{written} written, {reads} reads, {busy} busy, worst read {worst:?}");
-    assert!(busy > 0, "{reads} reads under a writer that never stops, and none busy");
+    // The three, and any the writer overtook sixteen times in a row by itself.
+    assert!(busy >= 3, "{reads} reads, three overtaken on purpose, and {busy} busy");
     assert!(busy < reads);
 }
 
@@ -166,7 +169,6 @@ fn a_real_time_input_under_a_writer_that_never_stops_counts_its_busy_reads_and_k
 // (`crom ps`), and a step stays bounded (its worst time is reported).
 #[test]
 fn the_status_page_of_a_real_time_cycle_says_its_busy_reads() {
-    crom_shm::Reader::bound_reads_for_tests(1);
     let t = TestDomain::new();
     let done = Arc::new(AtomicBool::new(false));
     let first = Arc::new(AtomicBool::new(false));
@@ -174,13 +176,13 @@ fn the_status_page_of_a_real_time_cycle_says_its_busy_reads() {
     wait_for(&first);
     let mut c = t.component("controller");
     let mut input = c.connect_in::<Text>("/fast").unwrap();
+    input.overtake_reads_for_tests(3);
     let domain = t.domain();
     let (mut worst, mut pages, mut busy_seen) = (Duration::ZERO, Vec::new(), 0u64);
     let schedule = Schedule::every(Duration::from_micros(500))
         .handle_signals(false)
         .realtime(Realtime::IfPermitted)
         .max_cycles(120_000);
-    let start = Instant::now();
     c.run(schedule, &mut input, |cycle, input| {
         let at = Instant::now();
         input.get()?;
@@ -193,16 +195,13 @@ fn the_status_page_of_a_real_time_cycle_says_its_busy_reads() {
             pages.push(crom::system::answer(&domain, "ps", None).map_err(Error::Argument)?);
             cycle.stop();
         }
-        if start.elapsed() > Duration::from_secs(20) {
-            cycle.stop();
-        }
         Ok(())
     })
     .unwrap();
     done.store(true, Ordering::SeqCst);
     writer.join().unwrap();
     println!("busy {} after {busy_seen} cycles, worst read in a step {worst:?}", input.busy());
-    assert!(busy_seen > 0, "no busy read in {:?}", start.elapsed());
+    assert!(busy_seen > 0, "three reads overtaken on purpose, and none busy in 120000 cycles");
     let says = |p: &String| p.contains("\"busy\": ") || p.contains("\"busy\":");
     assert!(pages.iter().any(says), "{pages:?}");
     let zero = pages.iter().all(|p| p.contains("\"busy\": 0,") || p.contains("\"busy\":0,"));
@@ -210,8 +209,8 @@ fn the_status_page_of_a_real_time_cycle_says_its_busy_reads() {
 }
 
 // A writer that grows while a real-time reader holds a sample of its old slot (D-165): what
-// it holds stays whole for the rest of the step, no read is busy, and the next cycle reads
-// the new slot.
+// it holds stays whole for the rest of the step, no read is busy, and a later cycle reads the
+// new slot, once the discoverer prepared it: waited for as that fact, not as a count of cycles.
 #[test]
 fn a_writer_that_grows_while_a_real_time_reader_holds_its_old_slot() {
     let t = TestDomain::new();
@@ -228,7 +227,8 @@ fn a_writer_that_grows_while_a_real_time_reader_holds_its_old_slot() {
     long.encode(&mut long_bytes).unwrap();
     let mut seen = Vec::new();
     let schedule = Schedule::every(Duration::from_millis(10)).handle_signals(false).realtime(Realtime::IfPermitted);
-    c.run(schedule.max_cycles(3), &mut input, |cycle, input| {
+    // A cycle every 10 ms: ten seconds to see the new slot, only if something is wrong.
+    c.run(schedule.max_cycles(1000), &mut input, |cycle, input| {
         let held = input.latest()?.map(|(b, _)| b.to_vec());
         if cycle.number() == 1 {
             // It grows to a new slot and writes it again and again while the old one is held.
@@ -238,12 +238,17 @@ fn a_writer_that_grows_while_a_real_time_reader_holds_its_old_slot() {
             let again = input.latest()?.map(|(b, _)| b.to_vec());
             assert_eq!(again, held, "what it held changed within the step");
         }
+        if held.as_deref() == Some(long_bytes.as_slice()) {
+            cycle.stop();
+        }
         seen.push(held);
         Ok(())
     })
     .unwrap();
     assert_eq!(seen[0].as_deref(), Some(bytes.as_slice()));
-    assert_eq!(seen[2].as_deref(), Some(long_bytes.as_slice()));
+    assert_eq!(seen.last().unwrap().as_deref(), Some(long_bytes.as_slice()), "the new slot never read");
+    // Until then, the old value, whole: never nothing, never a mix.
+    assert!(seen[..seen.len() - 1].iter().all(|h| h.as_deref() == Some(bytes.as_slice())), "{seen:?}");
     assert_eq!(input.busy(), 0);
 }
 
