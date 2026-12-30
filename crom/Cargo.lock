@@ -84,6 +84,7 @@ dependencies = [
  "crom-idl",
  "crom-shm",
  "crom-zenoh",
+ "libc",
 ]
 
 [[package]]

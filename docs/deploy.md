@@ -142,14 +142,19 @@ the components, ports, types and contracts that were checked run there
 It cannot go with `--no-check`, and a release is good only once everything sealed for the
 machine runs.
 
-The daemon (`cromd:`) runs with ordinary scheduling unless told otherwise. It is out of
-the path of data between the components of a machine: only what comes from ROS 2 or from
-other machines goes through it, and the network is not bounded however high it runs.
-`nice: -10`, and CPUs apart from the critical components, help it when the machine is busy.
-Under real time it would run Zenoh's threads at that priority: `crom check` warns when it is
-at or above the threads of the network interrupts (50 under PREEMPT_RT), or at or above a
-component of its machine that runs in real time. `crom doctor` checks that the user may use
-the priority and the niceness asked for, the daemon's too.
+The daemon (`cromd:`) is out of the path of data between the components of a machine:
+only what comes from ROS 2 or from other machines goes through it. That way in and out runs
+under real-time scheduling by default (`SCHED_FIFO` 10): Zenoh's threads and the forwarders,
+above any ordinary load and below every component that runs in real time. Its other threads
+stay ordinary. Without the right to real time it says so in its log and runs as any process.
+- `realtime: N` puts the whole daemon at N, and its way in and out keeps N. `crom check`
+  warns when N is at or above the threads of the network interrupts (50 under PREEMPT_RT),
+  or at or above a component of its machine that runs in real time.
+- `nice: N` keeps all of it ordinary (`cromd --no-realtime`), with that niceness.
+- CPUs apart from the critical components help it when the machine is busy.
+
+The network is not bounded however high the daemon runs. `crom doctor` checks that the user
+may use the priority and the niceness asked for, the daemon's too.
 
 systemd watches the daemon (`Type=notify`, `WatchdogSec=15` in its unit). `cromd` says it
 is ready once it serves, and that it is alive only while its threads (control, modes,

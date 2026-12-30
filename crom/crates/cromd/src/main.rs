@@ -62,7 +62,7 @@ fn time_var(variable: &str) -> Option<Duration> {
         .ok()
 }
 
-const USAGE: &str = "usage: cromd [--autostarted] [--clock auto|system|sim|gazebo[:<world>]] [--time-reference] \
+const USAGE: &str = "usage: cromd [--autostarted] [--clock auto|system|sim|gazebo[:<world>]] [--time-reference] [--no-realtime] \
                      [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]] [--modes FILE] [--blackbox FILE] [--integrity FILE] [--valid-for FILE] [--restart FILE]";
 
 /// What cromd is asked to do, from its arguments.
@@ -74,6 +74,8 @@ struct Args {
     clock: Option<ClockPolicy>,
     /// The machine the others take their time from (D-27).
     reference: bool,
+    /// Its way in and out of ROS 2 with ordinary scheduling, not real time (D-193).
+    no_realtime: bool,
     /// To try the common time on one computer: how far off it says its clock is, in ns.
     pretend_ns: i64,
     /// What may leave and enter the machine.
@@ -113,6 +115,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--autostarted" => a.autostarted = true,
             "--time-reference" => a.reference = true,
+            "--no-realtime" => a.no_realtime = true,
             "--pretend-clock-offset" => match rest.next().and_then(|v| v.parse::<i64>().ok()) {
                 Some(ms) if ms.abs() <= 10 * 365 * 24 * 3_600_000 => a.pretend_ns = ms * 1_000_000,
                 _ => return Err(format!("--pretend-clock-offset takes milliseconds, ten years at most ({USAGE})")),
@@ -268,6 +271,7 @@ fn main() {
     config.verbose = true;
     config.clock = clock;
     config.time_reference = reference;
+    config.realtime = !args.no_realtime;
     config.pretend_clock_offset_ns = pretend;
     // The clock follows /clock by itself while a node publishes it (crom clock pin to fix it).
     if std::env::var_os("CROM_CLOCK").is_some() {
@@ -422,12 +426,12 @@ mod tests {
     #[test]
     fn every_flag_is_taken() {
         let a = parse(&args(
-            "--autostarted --time-reference --pretend-clock-offset -250 --export /odom,/map* --import , \
+            "--autostarted --time-reference --no-realtime --pretend-clock-offset -250 --export /odom,/map* --import , \
              --sealed s.seal --machine robot --blackbox b --restart r --integrity i --valid-for v --modes m \
              --clock gazebo:depot",
         ))
         .unwrap();
-        assert!(a.autostarted && a.reference);
+        assert!(a.autostarted && a.reference && a.no_realtime);
         assert_eq!(a.pretend_ns, -250_000_000);
         assert_eq!(a.policy.export, Some(vec!["/odom".to_string(), "/map*".to_string()]));
         assert_eq!(a.policy.import, Some(vec![]), "an empty list lets nothing in");

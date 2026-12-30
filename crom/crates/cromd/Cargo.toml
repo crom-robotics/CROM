@@ -19,3 +19,4 @@ crom-zenoh.workspace = true
 
 [dev-dependencies]
 crom.workspace = true
+libc = "0.2"

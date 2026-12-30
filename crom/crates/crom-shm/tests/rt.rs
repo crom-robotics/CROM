@@ -15,7 +15,7 @@
 //! Real-time scheduling of a thread: entered whole or not at all, and undone on the way out.
 #![cfg(not(loom))]
 
-use crom_shm::rt::{current_cpu, current_priority, priority_for, RealTime, MAX_PRIORITY};
+use crom_shm::rt::{current_cpu, current_priority, priority_for, Prioritized, RealTime, MAX_PRIORITY};
 use std::io::ErrorKind;
 use std::process::{Command, Stdio};
 
@@ -309,4 +309,123 @@ fn the_memory_of_a_process_is_locked_once() {
     println!("{}", text.lines().find(|l| l.contains("entered in")).unwrap_or(""));
     // Locking a gigabyte takes milliseconds; a thread after the first one does not.
     assert!(times[1] < 1.0 && times[2] < 1.0, "a later thread locked the memory again: {text}");
+}
+
+// D-193: the scheduler alone, entered and given back.
+#[test]
+fn a_thread_takes_a_priority_alone_and_gives_it_back() {
+    if !permitted() {
+        println!("skipped: this machine does not allow real-time scheduling");
+        return;
+    }
+    std::thread::spawn(|| {
+        let cpus = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+        {
+            let p = Prioritized::enter(10).unwrap();
+            assert_eq!((p.priority(), current_priority()), (10, Some(10)));
+            // Deeper, and back in order.
+            {
+                let inner = Prioritized::enter(20).unwrap();
+                assert_eq!((inner.priority(), current_priority()), (20, Some(20)));
+            }
+            assert_eq!(current_priority(), Some(10));
+            // Not tied anywhere: only the scheduler changed.
+            let now = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+            let allowed = |s: &str| s.lines().find(|l| l.starts_with("Cpus_allowed_list:")).map(str::to_string);
+            assert_eq!(allowed(&now), allowed(&cpus));
+        }
+        assert_eq!(current_priority(), None);
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn a_priority_out_of_range_is_refused_before_asking() {
+    for priority in [0, -1, MAX_PRIORITY + 1] {
+        let error = std::thread::spawn(move || Prioritized::enter(priority).map(drop)).join().unwrap().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{priority}: {error}");
+    }
+}
+
+// D-193: what a thread with a priority makes inherits it, as Linux does; CROM's workers do not.
+#[test]
+fn threads_made_under_a_priority_inherit_it_and_workers_leave_it() {
+    if !permitted() {
+        println!("skipped: this machine does not allow real-time scheduling");
+        return;
+    }
+    let (inherited, worker) = std::thread::spawn(|| {
+        let _p = Prioritized::enter(10).unwrap();
+        let inherited = std::thread::spawn(current_priority).join().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = crom_shm::Worker::spawn("rt-test-worker", move |_| {
+            let _ = tx.send(current_priority());
+        })
+        .unwrap();
+        let worker = rx.recv().unwrap();
+        drop(w);
+        (inherited, worker)
+    })
+    .join()
+    .unwrap();
+    assert_eq!(inherited, Some(10), "a plain thread keeps the scheduling of its maker");
+    assert_eq!(worker, None, "a worker of CROM's never keeps it");
+}
+
+// Entry point of the helper process of the next test. Does nothing in a normal run.
+#[test]
+fn unlocked_priority_entry() {
+    if std::env::var("CROM_RT_TEST_UNLOCKED").is_err() {
+        return;
+    }
+    let locked = || {
+        std::fs::read_to_string("/proc/self/status").unwrap().lines().find_map(|l| {
+            l.strip_prefix("VmLck:").map(|v| v.trim().trim_end_matches(" kB").trim().parse::<u64>().unwrap())
+        })
+    };
+    assert_eq!(locked(), Some(0), "nothing was locked before");
+    let Ok(p) = Prioritized::enter(10) else {
+        println!("not allowed here");
+        return;
+    };
+    assert_eq!(locked(), Some(0), "a priority alone locks no memory");
+    drop(p);
+    println!("unlocked as expected");
+}
+
+// D-193: unlike RealTime::enter, a priority alone keeps the memory of the process as it was.
+#[test]
+fn a_priority_alone_locks_no_memory() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "unlocked_priority_entry", "--nocapture", "--test-threads=1"])
+        .env("CROM_RT_TEST_UNLOCKED", "1")
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).to_string() + &String::from_utf8_lossy(&output.stderr);
+    if text.contains("not allowed here") {
+        assert!(std::env::var_os("CROM_REQUIRE_RT").is_none(), "CROM_REQUIRE_RT: {text}");
+        println!("skipped: this machine does not allow real-time scheduling");
+        return;
+    }
+    assert!(output.status.success() && text.contains("unlocked as expected"), "{text}");
+}
+
+// D-193: work run under a priority on a thread of its own; what it makes there inherits it.
+#[test]
+fn work_runs_under_a_priority_on_a_thread_of_its_own() {
+    let caller = current_priority();
+    let ((there, made), entered) = crom_shm::run_under_priority("rt-test-under", 10, || {
+        (current_priority(), std::thread::spawn(current_priority).join().unwrap())
+    });
+    assert_eq!(current_priority(), caller, "the caller is not touched");
+    if entered.is_err() {
+        assert!(std::env::var_os("CROM_REQUIRE_RT").is_none(), "CROM_REQUIRE_RT: {entered:?}");
+        assert_eq!((there, made), (None, None), "refused, it ran ordinary");
+        return;
+    }
+    assert_eq!((there, made), (Some(10), Some(10)));
+    let ((), refused) = crom_shm::run_under_priority("rt-test-under", 0, || ());
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidInput, "out of range, said, and run anyway");
 }

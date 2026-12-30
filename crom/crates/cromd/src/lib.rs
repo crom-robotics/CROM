@@ -62,4 +62,6 @@ pub mod timeline;
 mod type_description;
 mod wire_check;
 
-pub use gateway::{in_use, ClockPolicy, Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER};
+pub use gateway::{
+    in_use, ClockPolicy, Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER, RELAY_PRIORITY,
+};

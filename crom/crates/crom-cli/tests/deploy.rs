@@ -236,6 +236,11 @@ fn the_scripts_run_in_the_environment_of_their_release() {
     let mut reference = s.clone();
     reference.machines[0].time_reference = true;
     assert!(units::cromd_script(&reference, &reference.machines[0]).contains("--clock system --time-reference; fi"));
+    // D-193: a daemon asked for a niceness stays ordinary, its way in and out of ROS 2 too.
+    assert!(!cromd.contains("--no-realtime"), "real time by default: {cromd}");
+    let mut nice = s.clone();
+    nice.machines[0].cromd.nice = Some(-5);
+    assert!(units::cromd_script(&nice, &nice.machines[0]).contains("--clock system --no-realtime; fi"));
     let parsed =
         System::parse(&KOBUKI.replace("    clock: system\n", "    clock: system\n    time_reference: true\n")).unwrap();
     assert!(parsed.machines[0].time_reference);

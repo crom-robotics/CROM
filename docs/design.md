@@ -2652,7 +2652,7 @@ Measured values that support the design: with a 1 kHz cycle on a desktop kernel,
 **Rejected.** User-chosen priorities as the normal path (they do not compose across packages written by different people). They exist as the exception a program says (`Schedule::priority`, D-179): the one given is the one used, and the analysis goes by it. `SCHED_DEADLINE` as the default (see above and D-103).
 
 **Rules.**
-- Priorities come only from `priority_for`, or from `Schedule::priority(n)` given by the program (D-179, 8.32), which the contract carries; do not add a third rule, and do not let a binding compute one.
+- Priorities come only from `priority_for`, or from `Schedule::priority(n)` given by the program (D-179, 8.32), which the contract carries; do not add a third rule, and do not let a binding compute one. The one priority outside components is the daemon's way in and out of ROS 2, the constant `cromd::RELAY_PRIORITY` (D-193, 19.21): fixed below every component, not a rule for components.
 - A declared `realtime` or `cpu` that cannot be granted is an error before the first cycle, with a message that says what to change.
 - Any helper thread created by CROM must not inherit real-time scheduling, affinity or seccomp filters by accident: it resets itself with `crom_shm::rt::ordinary()` (lesson of D-104).
 - Python never gets real time.
@@ -12425,7 +12425,7 @@ not as a *client* of the router (see 19.7 for the measurement), and reaches a ro
 machine as a client (`Config::reaching`).
 
 Its options show its scope: `cromd [--autostarted] [--clock auto|system|sim|gazebo[:<world>]]
-[--time-reference] [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE
+[--time-reference] [--no-realtime] [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE
 [--machine M]] [--modes FILE] [--blackbox FILE] [--integrity FILE] [--restart FILE]`. Its
 environment: `ROS_DOMAIN_ID` (default 0), `CROM_SHM_DIR`, `CROM_ZENOH_ROUTER` (default
 `tcp/localhost:7447`, where `rmw_zenohd` listens), `ZENOH_SESSION_CONFIG_URI` (the Zenoh
@@ -13496,6 +13496,65 @@ process keeps the daemon while it looks and the daemon leaves after it; a tool k
 SIGKILL keeps nothing; the daemon of another machine keeps it, and once it goes the daemon
 leaves. The tests wait for facts (the daemon says it hears the other machine), never for a
 time. Each one passed 10 times under a load of twice the processors.
+
+### 19.21 The daemon carries messages in real time (D-193)
+
+**Status.** Implemented (fmrico 2026-12-30).
+
+**The problem.** The comparison of EasyNav with its port to CROM (2026-12-30) put
+`stress-ng` on the processors of EasyNav. The `SCHED_FIFO` threads of both were never
+preempted. The threads that receive from ROS 2 were, because they ran with ordinary
+scheduling: in the official EasyNav those of `rmw_zenoh` inside its process (about 1,700
+times a second), in the port those of Zenoh inside `cromd` (about 340). Every message from
+a simulator, a driver or another machine reaches the cycles through those threads. A daemon
+that ordinary load can delay is a bottleneck on the way to real-time work.
+
+**Decision.**
+
+1. **Its way in and out of ROS 2 runs under `SCHED_FIFO`, by default.** These are the
+   threads Zenoh makes (`rx-*`, `tx-*`, `net-*`, `acc-*`, `app-*`), whose callbacks write
+   what arrives into the slots, and the forwarders (`cromd-forward`), which send what local
+   writers write. They run at `RELAY_PRIORITY` = 10:
+   - above every ordinary thread, so load does not delay them;
+   - below the steps of every component with a deadline under 10,000 s (8.3), so they
+     never delay a cycle.
+2. **By inheritance, without touching Zenoh.** A new Linux thread takes the scheduling of
+   the thread that makes it. `cromd` opens its session from a thread already at that
+   priority (`cromd-open`, made by `crom_shm::run_under_priority`, the home of such a thread
+   with the workers), so every thread Zenoh makes for it, then or later, has it. The
+   forwarders take it on starting. A guard of its own does this:
+   `crom_shm::rt::Prioritized`, the scheduler alone, which `RealTime::enter` now uses for
+   its scheduling. It locks no memory and touches no stack: its threads have no bounded
+   steps of their own, and locking the daemon would double its memory.
+3. **The daemon's own threads stay ordinary.** Control, modes, restarts, black box, audit,
+   services, the console and the observers are workers. A worker never keeps the
+   scheduling of its maker (D-118, D-168), so none inherits the priority.
+4. **One parameter, and what was asked from outside wins.**
+   - `cromd --no-realtime` keeps all of it ordinary.
+   - In `crom deploy`, `cromd: nice:` means ordinary and passes that flag.
+   - `cromd: realtime: N` (systemd's `CPUSchedulingPolicy=fifo`) starts the whole process
+     at N. Its relay threads keep N, not a lower 10.
+5. **Not allowed, it says so and goes on.** Without the right to real time (`ulimit -r`,
+   `CAP_SYS_NICE`), `cromd` says once that its way in and out of ROS 2 runs with ordinary
+   scheduling, and why, and serves as before.
+
+**Left out.** The threads of services and actions (`cromd-requests`, `cromd-replies`) stay
+ordinary: a reply is not on the path of a cycle. What is outside CROM stays as its owner
+runs it: the router, the bridge of a simulator, a driver of ROS 2.
+
+**Tests.** Each case runs in a process of its own (`cromd/tests/realtime.rs`), because
+Zenoh makes its threads once per process:
+- with real time, every relay thread is at `SCHED_FIFO` 10, a receiving thread and a
+  forwarder among them, and every thread of the daemon is ordinary;
+- with `--no-realtime`, every thread is ordinary;
+- without the right to it, every thread is ordinary, messages still go out, and it says
+  so.
+
+`crom-shm` checks `Prioritized` alone: it gives the priority back, refuses one out of
+range, a plain thread inherits it and a worker does not, and it locks no memory. It also
+checks `run_under_priority`: the caller is not touched, what the work makes inherits the
+priority, and a refused priority is said while the work runs anyway. The unit
+of `crom deploy` passes `--no-realtime` only for a daemon with a niceness.
 
 ## 20. Deployment
 
@@ -16579,3 +16638,4 @@ When you add a decision, add its row.
 | D-190 | 16.23 Deterministic tests: the engine on virtual time | 16.18, 8.13, 16.3, D-29, D-118 |
 | D-191 | 19.20 Who keeps a daemon started on demand | 19.12, 19.15, D-95, D-118, D-149 |
 | D-192 | 20.14 A crash on the robot leaves its evidence | 20.5, 20.8, 20.13, D-169 |
+| D-193 | 19.21 The daemon carries messages in real time | 8.3, 19.20, 20.5, D-118, D-168, D-134 |

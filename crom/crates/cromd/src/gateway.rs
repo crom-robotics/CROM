@@ -99,7 +99,16 @@ pub struct GatewayConfig {
     /// How long a world of Gazebo driven in lockstep may take to answer or to reach an
     /// instant, and the cycles to run theirs (D-62 (2)).
     pub conduct_patience: Duration,
+    /// Its way in and out of ROS 2 under real-time scheduling, at [`RELAY_PRIORITY`], when the
+    /// system allows it (D-193); on by default.
+    pub realtime: bool,
 }
+
+/// The priority of the threads that carry messages between the domain and ROS 2 (D-193):
+/// above every ordinary thread, below the steps of every component with a deadline shorter
+/// than ten thousand seconds ([`crom_shm::rt::priority_for`]), so that ordinary load never
+/// delays them and they never delay a cycle.
+pub const RELAY_PRIORITY: i32 = 10;
 
 /// Which clock the domain keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +166,7 @@ impl GatewayConfig {
             security: None,
             policy: crate::policy::Policy::default(),
             conduct_patience: crate::conduct::PATIENCE,
+            realtime: true,
         }
     }
 }
@@ -302,6 +312,30 @@ fn remove_stale_pin(pin: &std::path::Path, started: std::time::SystemTime) {
     }
 }
 
+// Opens the Zenoh session. With real time (D-193), from a thread under `SCHED_FIFO` at
+// RELAY_PRIORITY, or at the priority the daemon was started with: the threads Zenoh makes for it, which receive from ROS 2 and send to it,
+// inherit that scheduling, as Linux gives new threads that of their maker. The daemon's own
+// threads are workers, which leave it. Refused by the system, the daemon says so once and goes
+// on with ordinary scheduling.
+fn open_session(config: &GatewayConfig) -> Result<(Session, Option<i32>), GatewayError> {
+    // Started under real time by whoever started it (`cromd: realtime:` of crom deploy, which
+    // systemd gives the whole process): its threads keep that priority, not a lower one.
+    let given = crom_shm::rt::current_priority();
+    if !config.realtime || given.is_some() {
+        return Ok((Session::open(&config.zenoh).map_err(GatewayError::Session)?, given));
+    }
+    let (opened, entered) = crom_shm::run_under_priority("cromd-open", RELAY_PRIORITY, || Session::open(&config.zenoh));
+    let refused = entered.err().map(|e| e.to_string());
+    let session = opened.map_err(GatewayError::Session)?;
+    match refused {
+        Some(why) => {
+            eprintln!("cromd: its way in and out of ROS 2 runs with ordinary scheduling, which load can delay: {why}");
+            Ok((session, None))
+        }
+        None => Ok((session, Some(RELAY_PRIORITY))),
+    }
+}
+
 impl Gateway {
     /// Opens the Zenoh session and starts serving the domain.
     pub fn start(config: GatewayConfig) -> Result<Self, GatewayError> {
@@ -322,7 +356,7 @@ impl Gateway {
         if swept.total() > 0 {
             eprintln!("cromd: took away {} file(s) that processes that are gone left", swept.total());
         }
-        let session = Session::open(&config.zenoh).map_err(GatewayError::Session)?;
+        let (session, relay) = open_session(&config)?;
         let zid = session.zid();
         let counters = Arc::new(Counters::default());
 
@@ -405,6 +439,7 @@ impl Gateway {
 
         let mut state = State {
             config,
+            relay,
             clock,
             sim_clock: None,
             clock_missing: None,
@@ -578,6 +613,8 @@ struct Inbound {
 }
 
 struct State {
+    // The real-time priority its way in and out of ROS 2 has, if the system gave it (D-193).
+    relay: Option<i32>,
     config: GatewayConfig,
     clock: Arc<crom_shm::ClockReader>,
     // While the clock follows `/clock`; dropped, it is the one of the system again.
@@ -1573,6 +1610,7 @@ impl State {
                 refused,
                 voice: self.voice.clone(),
                 missed_said: Mutex::new(crom::report::Rarely::new(REFUSALS_SAID_EVERY)),
+                relay: self.relay,
             };
             match crom_shm::Worker::spawn("cromd-forward", move |stop| job.run(stop)) {
                 Ok(worker) => {
@@ -1951,6 +1989,8 @@ struct Forwarder {
     // What it says when messages of a history were gone before they could be sent.
     voice: crate::blackbox::Voice,
     missed_said: Mutex<crom::report::Rarely>,
+    // The real-time priority it carries messages with, if the daemon has one (D-193).
+    relay: Option<i32>,
 }
 
 impl Forwarder {
@@ -1974,6 +2014,8 @@ impl Forwarder {
         }
     }
     fn run(self, stop: &crom_shm::Stop) {
+        // Its worker started it ordinary; it carries messages as the daemon's way out does.
+        let _relay = self.relay.and_then(|p| crom_shm::rt::Prioritized::enter(p).ok());
         let mut reader: Option<SlotReader> = None;
         // Connected again (its writer looked gone), it goes on after what it sent.
         let mut start = self.start;

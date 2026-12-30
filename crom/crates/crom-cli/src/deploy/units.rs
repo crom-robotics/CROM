@@ -122,6 +122,10 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
         {
             // What may leave and enter (names checked when the file was read: no quotes in them).
             let mut flags = String::from(if machine.time_reference { " --time-reference" } else { "" });
+            // Asked for a niceness, it stays ordinary: its way in and out of ROS 2 too (D-193).
+            if machine.cromd.nice.is_some() {
+                flags.push_str(" --no-realtime");
+            }
             // A closed system: only what was sealed runs here (crom deploy writes the seal).
             if system.closed {
                 flags.push_str(&format!(" --sealed \"$release/crom.sealed.yaml\" --machine {}", quoted(&machine.name)));

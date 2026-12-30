@@ -157,6 +157,10 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
   somebody outside subscribes to it. What a component whose cycles are tied to a processor
   writes is sent from that same processor, which is awake and has the message in its cache:
   nothing to declare.
+- What comes from ROS 2 and what goes to it travels under **real-time scheduling**, where
+  the system allows it: ordinary load on the machine does not delay it, and it never delays
+  a component that runs in real time. `cromd --no-realtime` keeps it ordinary
+  ([deploy](deploy.md)).
 - Messages are the standard ROS 2 ones (`.msg` definitions), with the same type identity.
   Every component answers `<node>/get_type_description`, as a ROS 2 node does: the
   description of the types it uses, and their `.msg` text (`cromd` answers for all the

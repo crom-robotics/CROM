@@ -44,16 +44,68 @@ pub fn priority_for(deadline_ns: u64) -> i32 {
 /// ```
 #[derive(Debug)]
 pub struct RealTime {
-    priority: i32,
-    previous_policy: libc::c_int,
-    previous: libc::sched_param,
+    scheduled: Prioritized,
     // Dropped after the scheduling is given back (fields drop in order).
     pinned: Option<Pinned>,
-    _here: Here,
 }
 
 // Not `Send` nor `Sync`: what holds it stays on the thread that made it.
 type Here = std::marker::PhantomData<*const ()>;
+
+/// The calling thread under fixed-priority real-time scheduling (`SCHED_FIFO`), and nothing
+/// else: what [`RealTime::enter`] does with the scheduler, on its own. Its memory is not locked
+/// nor its stack touched, so a page fault can still delay it; ordinary load cannot. For a
+/// thread that carries data to real-time work without bounded steps of its own: cromd's way
+/// in and out of ROS 2 (D-193). Threads it makes inherit it, as Linux does; CROM's own workers
+/// leave it ([`ordinary`]). It goes back to how it was when dropped, and never leaves its
+/// thread (D-168).
+///
+/// ```compile_fail
+/// let p = crom_shm::rt::Prioritized::enter(10).unwrap();
+/// std::thread::spawn(move || drop(p));
+/// ```
+#[derive(Debug)]
+pub struct Prioritized {
+    priority: i32,
+    previous_policy: libc::c_int,
+    previous: libc::sched_param,
+    _here: Here,
+}
+
+impl Prioritized {
+    /// Puts the calling thread under `SCHED_FIFO` with `priority` (1 to [`MAX_PRIORITY`]).
+    /// On failure the thread is as it was.
+    pub fn enter(priority: i32) -> io::Result<Self> {
+        if !(1..=MAX_PRIORITY).contains(&priority) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("priority {priority} is not 1 to 90")));
+        }
+        let (previous_policy, previous) =
+            crate::sys::scheduler().map_err(|e| with("cannot read the scheduling of this thread", e))?;
+        let param = libc::sched_param { sched_priority: priority };
+        crate::sys::set_scheduler(libc::SCHED_FIFO, &param).map_err(|e| {
+            with(
+                "the system does not allow real-time scheduling (allow it with `ulimit -r 90` \
+                 or give the program CAP_SYS_NICE)",
+                e,
+            )
+        })?;
+        Ok(Prioritized { priority, previous_policy, previous, _here: Here::default() })
+    }
+
+    /// The priority it runs with.
+    #[must_use]
+    pub fn priority(&self) -> i32 {
+        self.priority
+    }
+}
+
+impl Drop for Prioritized {
+    fn drop(&mut self) {
+        // Failures cannot be reported from here, and leave the thread with more priority
+        // than it had, never with less safety.
+        let _ = crate::sys::set_scheduler(self.previous_policy, &self.previous);
+    }
+}
 
 /// The calling thread tied to one processor; it goes back to the processors it had when
 /// this is dropped. What [`RealTime::enter`] does with a processor, on its own: no real time
@@ -231,8 +283,6 @@ impl RealTime {
         if let Some(cpu) = cpu.filter(|cpu| *cpu >= libc::CPU_SETSIZE as usize) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("there is no processor {cpu}")));
         }
-        let (previous_policy, previous) =
-            crate::sys::scheduler().map_err(|e| with("cannot read the scheduling of this thread", e))?;
         // With a limit on locked memory, locking "everything from now on" makes some later
         // allocation or mapping fail, far from here. Refused now instead.
         let limit = crate::sys::memlock_limit().map_err(|e| with("cannot read the limit of locked memory", e))?;
@@ -251,37 +301,20 @@ impl RealTime {
         prefault_stack();
         // Undone on failure below, when it drops.
         let pinned = cpu.map(Pinned::enter).transpose()?;
-        let param = libc::sched_param { sched_priority: priority };
-        if let Err(e) = crate::sys::set_scheduler(libc::SCHED_FIFO, &param) {
-            let error = with(
-                "the system does not allow real-time scheduling (allow it with `ulimit -r 90` \
-                 or give the program CAP_SYS_NICE)",
-                e,
-            );
-            return Err(error);
-        }
-        Ok(RealTime { priority, previous_policy, previous, pinned, _here: Here::default() })
+        let scheduled = Prioritized::enter(priority)?;
+        Ok(RealTime { scheduled, pinned })
     }
 
     /// The priority it runs with.
     #[must_use]
     pub fn priority(&self) -> i32 {
-        self.priority
+        self.scheduled.priority()
     }
 
     /// The processor it is tied to, if any.
     #[must_use]
     pub fn cpu(&self) -> Option<usize> {
         self.pinned.as_ref().map(Pinned::cpu)
-    }
-}
-
-impl Drop for RealTime {
-    fn drop(&mut self) {
-        // Failures cannot be reported from here, and leave the thread with more priority
-        // than it had, never with less safety.
-        let _ = crate::sys::set_scheduler(self.previous_policy, &self.previous);
-        // `pinned` drops after this, giving the processors back.
     }
 }
 

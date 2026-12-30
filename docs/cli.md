@@ -899,7 +899,7 @@ again.
 
 `cromd` is started for you: by the first component of the domain, by `crom` or by `crom
 deploy`. Its own flags (`--machine`, `--blackbox`, `--integrity`, `--valid-for`, `--modes`,
-`--restart`, `--sealed`, `--clock`, `--export`, `--import`, `--time-reference`) are written by
+`--restart`, `--sealed`, `--clock`, `--export`, `--import`, `--time-reference`, `--no-realtime`) are written by
 `crom deploy` into the unit of each machine, from the system file: there is no need to give
 them by hand.
 

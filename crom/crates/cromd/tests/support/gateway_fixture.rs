@@ -147,9 +147,20 @@ struct Fixture {
     endpoint: String,
 }
 
+// Whether the next gateways carry messages under real-time scheduling (D-193); they do unless told.
+static FIXTURE_REALTIME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 impl Fixture {
     fn new() -> Self {
         Self::with_clock(false)
+    }
+
+    // A gateway whose way in and out of ROS 2 keeps ordinary scheduling (`cromd --no-realtime`).
+    // Only tests/realtime.rs asks for it.
+    #[allow(dead_code)]
+    fn ordinary() -> Self {
+        FIXTURE_REALTIME.store(false, Ordering::SeqCst);
+        Self::new()
     }
 
     // With `sim`, a gateway whose clock follows `/clock` whoever publishes it (pinned).
@@ -211,6 +222,7 @@ impl Fixture {
                 config.conduct_patience = patience;
                 config.interfaces = crom_idl::ShareDirs::new([share.clone()]);
                 config.policy = policy.clone();
+                config.realtime = FIXTURE_REALTIME.load(Ordering::SeqCst);
                 Gateway::start(config).ok().map(|g| (g, endpoint))
             })
             .expect("gateway");

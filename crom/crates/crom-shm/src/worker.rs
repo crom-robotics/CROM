@@ -57,6 +57,48 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "it panicked".to_string())
 }
 
+/// Runs `f` on a thread of its own, called `name`, under `SCHED_FIFO` with `priority`, and
+/// waits for it: the threads `f` makes there inherit that scheduling, as Linux gives a new
+/// thread that of its maker (D-193: cromd opens Zenoh so). Not allowed the priority, `f` runs
+/// there all the same, ordinary, and the second value says why. The thread that calls is not
+/// touched. A thread that cannot be made runs `f` here, ordinary, said the same way.
+pub fn run_under_priority<R: Send>(
+    name: &str,
+    priority: i32,
+    f: impl FnOnce() -> R + Send,
+) -> (R, Result<(), std::io::Error>) {
+    let mut f = Some(f);
+    let ran = std::thread::scope(|scope| {
+        let f = &mut f;
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn_scoped(scope, move || {
+                // Not with the processors of whoever called; the priority asked, or none.
+                let _ = crate::rt::ordinary();
+                let entered = crate::rt::Prioritized::enter(priority);
+                f.take().map(|f| (f(), entered.map(drop)))
+            })
+            .ok()
+            .map(std::thread::ScopedJoinHandle::join)
+    });
+    match ran {
+        Some(Ok(Some(done))) => done,
+        // The work panicked there: so it does here, as a scoped thread would.
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        // Not made: here, ordinary.
+        Some(Ok(None)) | None => {
+            let error = std::io::Error::other(format!("cannot start thread {name}"));
+            (f.take().map_or_else(|| unreachable_work(name), |f| f()), Err(error))
+        }
+    }
+}
+
+// The work was taken by a thread that did not run it: never, as the thread takes it to run it.
+#[cold]
+fn unreachable_work<R>(name: &str) -> R {
+    std::panic::resume_unwind(Box::new(format!("{name}: its work was taken and not run")))
+}
+
 impl Worker {
     /// How long a worker started with [`Worker::spawn`] may take to be running.
     pub const READY_WITHIN: Duration = Duration::from_secs(5);
