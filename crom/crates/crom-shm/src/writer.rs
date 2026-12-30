@@ -614,12 +614,6 @@ impl Drop for Writer {
         slot.closed.store(1, SeqCst);
         slot.notify.fetch_add(1, SeqCst);
         futex::wake_all(&slot.notify);
-        // Another writer may have replaced the slot: only remove our own file.
-        let ours =
-            std::fs::metadata(self.paths.data()).map(|meta| (meta.dev(), meta.ino()) == self.identity).unwrap_or(false);
-        if ours {
-            let _ = std::fs::remove_file(self.paths.data());
-        }
         // Readers that died before anyone took their places back: once the slot is gone,
         // nobody else could (the daemon finds them through the slot).
         // Opened again and checked: its header may have been damaged since (then nothing is done).
@@ -629,6 +623,13 @@ impl Drop for Writer {
             registry.ring_acked();
         }
         let _ = std::fs::remove_file(self.paths.registry(self.nonce));
+        // The data last: killed before, it leaves a closed slot, which `remove_stale` takes away
+        // whole (D-195). Another writer may have replaced it: only our own file goes.
+        let ours =
+            std::fs::metadata(self.paths.data()).map(|meta| (meta.dev(), meta.ino()) == self.identity).unwrap_or(false);
+        if ours {
+            let _ = std::fs::remove_file(self.paths.data());
+        }
         self.epoch.bump();
     }
 }
@@ -738,6 +739,22 @@ pub(crate) fn writer_gone(err: io::ErrorKind, linked: Option<u32>, runs: impl Fn
     err == io::ErrorKind::NotFound || (err == io::ErrorKind::PermissionDenied && linked.is_some_and(|pid| !runs(pid)))
 }
 
+// Whether slot `name` has a history whose writer is gone: the link to the sealed memory of a
+// process that is gone (D-113), or a history that names a process that no longer runs.
+fn history_left_by_the_dead(base: &Path, name: &str) -> Result<bool> {
+    let path = crate::history::history_path(base, name)?;
+    if crate::sealed::dangling(&path) {
+        return Ok(crate::sealed::linked_pid(&path).map_or(true, |pid| !proc::pid_runs(pid)));
+    }
+    match crate::history::HistoryReader::open(&path, false) {
+        Ok(Some(history)) => Ok(!history.alive()),
+        Ok(None) => Ok(false),
+        Err(Error::Io(err)) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(Error::NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Removes the files of slot `name` if its writer is dead or closed.
 ///
 /// Returns `Ok(true)` if a stale slot was removed, `Ok(false)` if there is
@@ -754,7 +771,14 @@ pub fn remove_stale(base: &Path, name: &str) -> Result<bool> {
         {
             None
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        // No data: a writer that is being made, or one killed as it closed, whose history is
+        // all that is left (D-195). Its history says who wrote it.
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if !history_left_by_the_dead(base, name)? {
+                return Ok(false);
+            }
+            None
+        }
         Err(err) => return Err(Error::Io(err)),
     };
     let len = match &file {

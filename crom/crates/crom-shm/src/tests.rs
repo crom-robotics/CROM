@@ -1207,6 +1207,53 @@ fn stale_writer_is_replaced_and_its_drop_spares_the_new_slot() {
     assert!(reader.writer_alive());
 }
 
+// D-195: a writer killed as it closed, after its data went and before its registry and its
+// history did, leaves them: taken away once its history says its writer is gone, never while
+// it runs (a writer being made has no data yet either).
+// Verifies SR-17.
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn what_a_writer_killed_as_it_closed_left_is_taken_away() {
+    crate::sealed::files_in_this_thread();
+    let dir = TestDir::new("killed-closing");
+    let writer = slot(&dir, 1);
+    let history_path = crate::history::history_path(dir.path(), "/s").unwrap();
+    let history = crate::history::HistoryWriter::create(&history_path, 64, 4).unwrap();
+    // Killed: nothing of its drops runs; its data was gone already.
+    std::mem::forget(writer);
+    std::mem::forget(history);
+    std::fs::remove_file(dir.data("/s")).unwrap();
+    let left = dir.files();
+    assert_eq!(left.len(), 2, "its registry and its history: {left:?}");
+    assert!(!remove_stale(dir.path(), "/s").unwrap(), "its writer runs: being made, perhaps");
+    assert_eq!(dir.files(), left);
+    // Its history names a process that no longer runs: same pid, another start (offset 24).
+    let start = crate::proc::start_time(crate::proc::own_pid()).unwrap();
+    patch(&history_path, 24, &(start + 1).to_le_bytes());
+    assert!(remove_stale(dir.path(), "/s").unwrap());
+    assert!(dir.files().is_empty(), "{:?}", dir.files());
+    // Nothing at all: nothing to do.
+    assert!(!remove_stale(dir.path(), "/s").unwrap());
+}
+
+// D-195: the data goes last, so a writer killed while it closes leaves a closed slot, which is
+// stale whole: closed by hand, the registry already gone, everything goes.
+// Verifies SR-17.
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn a_slot_closed_but_left_is_taken_away_whole() {
+    crate::sealed::files_in_this_thread();
+    let dir = TestDir::new("closed-left");
+    let writer = slot(&dir, 1);
+    std::mem::forget(writer);
+    patch(&dir.data("/s"), off!(DataHeader, closed), &1u32.to_le_bytes());
+    for name in dir.files().iter().filter(|n| n.ends_with(".reg")) {
+        std::fs::remove_file(dir.path().join(name)).unwrap();
+    }
+    assert!(remove_stale(dir.path(), "/s").unwrap());
+    assert!(dir.files().is_empty(), "{:?}", dir.files());
+}
+
 // Verifies SR-17.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]

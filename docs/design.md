@@ -13556,6 +13556,35 @@ checks `run_under_priority`: the caller is not touched, what the work makes inhe
 priority, and a refused priority is said while the work runs anyway. The unit
 of `crom deploy` passes `--no-realtime` only for a daemon with a niceness.
 
+### 19.22 What a writer killed as it closes leaves is taken away (D-195)
+
+**Status.** Implemented (fmrico 2026-12-30).
+
+**The problem.** The stress scenario `churn` kills processes at any moment. Once, two files
+of a slot stayed after the battery: its registry (`.reg`) and its history (`.hist`). Its
+writer had been killed as it closed: the data went first, then it died. `remove_stale` took
+"no data" for "nothing to remove", since a writer being made writes its registry before its
+data; nobody took them away.
+
+**Decision.**
+
+1. **The data goes last.** A writer that closes removes its registry first and its data
+   file at the end. Killed in between, it leaves a slot marked closed, which `remove_stale`
+   already takes away whole.
+2. **Without data, the history says who wrote it.** A history left alone (its writer drops
+   it after its slot) is taken away with the rest of the slot when its writer is gone: the
+   link to the sealed memory of a process that no longer runs (D-113), or a history whose
+   pid and start name one. While that process runs nothing is touched: it may be a writer
+   being made.
+
+**Why.** The order of removal decides what a kill can leave. With the data last, the only
+leftover without data is a history, and a history records its writer. No guess from names
+or ages.
+
+**Tests.** `what_a_writer_killed_as_it_closed_left_is_taken_away` (nothing touched while its
+writer runs, everything once the history names a dead one) and
+`a_slot_closed_but_left_is_taken_away_whole`, in `crom-shm`.
+
 ## 20. Deployment
 
 `crom deploy` takes the workspace a developer works in to the computer of a robot and runs it
@@ -16639,3 +16668,4 @@ When you add a decision, add its row.
 | D-191 | 19.20 Who keeps a daemon started on demand | 19.12, 19.15, D-95, D-118, D-149 |
 | D-192 | 20.14 A crash on the robot leaves its evidence | 20.5, 20.8, 20.13, D-169 |
 | D-193 | 19.21 The daemon carries messages in real time | 8.3, 19.20, 20.5, D-118, D-168, D-134 |
+| D-195 | 19.22 What a writer killed as it closes leaves is taken away | 5.11, D-113, SR-17 |
