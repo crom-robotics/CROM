@@ -17,7 +17,7 @@ find_package(crom REQUIRED)
 # The C++ API
 find_package(crom_cpp REQUIRED)
 # The CROM types of sensor_msgs, generated once by its companion package
-find_package(crom_sensor_msgs REQUIRED)
+find_package(crom_ros_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 

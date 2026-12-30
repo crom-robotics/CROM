@@ -27,6 +27,12 @@ exec python3 -I - "$@" <<'EOF'
 import collections, pathlib, re, sys
 
 # What has a home, and where its home is: (name, what is looked for, files allowed).
+COMPANION = (r'(<\w*depend>|find_package\()crom_(action_msgs|builtin_interfaces|composition_interfaces|'
+             r'diagnostic_msgs|example_interfaces|geometry_msgs|lifecycle_msgs|nav_msgs|rcl_interfaces|'
+             r'rosgraph_msgs|sensor_msgs|service_msgs|shape_msgs|statistics_msgs|std_msgs|std_srvs|'
+             r'stereo_msgs|tf2_msgs|trajectory_msgs|type_description_interfaces|unique_identifier_msgs|'
+             r'visualization_msgs)\b')
+
 RULES = [
     ("temporary next to a file", r'with_extension\("(partial|new|tmp)"\)', ["crom-shm/src/files.rs"]),
     ("is a process alive", r'Path::new\("/proc"\)\.join\(', ["crom-shm/src/proc.rs"]),
@@ -36,6 +42,8 @@ RULES = [
     ("a file of a domain named by hand", r'shm_dir\(\)\.join\("', []),
     ("a thread of its own", r'\bthread::(Builder::new\(\)|spawn\()|\.spawn_scoped\(', ["crom-shm/src/worker.rs"]),
     ("the state of a component, by its text", r'starts_with\("stuck', []),
+    # D-194: the types of the usual ROS 2 interfaces come from crom_ros_interfaces alone.
+    ("a companion package of ROS 2 interfaces", COMPANION, []),
 ]
 LIST = pathlib.Path("tools/one_way.txt")
 
@@ -72,8 +80,15 @@ def sources():
             lines.append(code)
         yield str(path.relative_to("crom/crates")), "\n".join(lines)
 
+# What packages declare: their package.xml and CMakeLists.txt, outside what is not ours.
+def manifests():
+    skip = ("vendor", "node_modules", ".pixi", "target", "build", "install")
+    for path in sorted(pathlib.Path(".").rglob("*")):
+        if path.name in ("package.xml", "CMakeLists.txt") and not any(p in skip for p in path.parts):
+            yield str(path), path.read_text(errors="replace")
+
 found = collections.Counter()
-for name, text in sources():
+for name, text in list(sources()) + list(manifests()):
     for rule, pattern, homes in RULES:
         if name in homes:
             continue

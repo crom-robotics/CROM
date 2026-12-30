@@ -18,8 +18,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 if(BUILD_TESTING)
   find_package(crom REQUIRED)
   find_package(crom_cpp REQUIRED)
-  find_package(crom_std_msgs REQUIRED)
-  find_package(crom_example_interfaces REQUIRED)
+  find_package(crom_ros_interfaces REQUIRED)
   find_package(ament_cmake_pytest REQUIRED)
 
   # What each language dispatches on, generated from the table: a feature or a model it does

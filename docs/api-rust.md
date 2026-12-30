@@ -222,7 +222,7 @@ A message larger than the capacity is refused with `Error::TooLarge`, and nothin
 ## Messages
 
 The types of a package of ROS 2 interfaces are the crate `crom_<package>`, generated once by
-its companion package (the one that also gives them to C++, Ada and TypeScript). Renamed in
+the package that gives them to C++ too: `crom_ros_interfaces` for the usual ones. Renamed in
 `Cargo.toml`, a program uses them with the names of ROS 2: `sensor_msgs::msg::LaserScan`,
 `example_interfaces::srv::AddTwoInts` with `AddTwoInts_Request` and `AddTwoInts_Response`,
 `example_interfaces::action::Fibonacci` with `Fibonacci_Goal`, `Fibonacci_Result` and
@@ -242,19 +242,20 @@ What a package writes decides the name its code uses:
 | `sensor_msgs = { package = "crom_sensor_msgs", version = "0.0.1" }` | `sensor_msgs::msg::LaserScan` (as in ROS 2) |
 | `crom_sensor_msgs = "0.0.1"` | `crom_sensor_msgs::msg::LaserScan` |
 
-Either way the package also says `<depend>crom_sensor_msgs</depend>` in its `package.xml`, and
-its `CMakeLists.txt` finds it before asking for the arguments of cargo:
+Either way the package also says `<depend>crom_ros_interfaces</depend>` in its `package.xml`,
+and its `CMakeLists.txt` finds it before asking for the arguments of cargo:
 
 ```cmake
 find_package(crom REQUIRED)
-find_package(crom_sensor_msgs REQUIRED)
+find_package(crom_ros_interfaces REQUIRED)
 crom_cargo_args(MY_CARGO_ARGS)
 ```
 
 The crate keeps its own name (`crom_sensor_msgs`), so it never clashes with another crate of
 those types, such as one of rclrs. The build of the package (`crom_cargo_args()` in CMake)
 points cargo at the crates its `Cargo.toml` uses, renamed or not; with cargo alone, `.cargo/config.toml` patches each crate to
-`install/crom_<package>/share/crom_<package>/cargo`, also those the ones used contain. An
+`install/crom_ros_interfaces/share/crom_ros_interfaces/cargo/crom_<package>` (or the share of the
+package of yours that made it), also those the ones used contain. An
 interface package of yours calls `crom_interface_package(${PROJECT_NAME} ...)` and gets its
 crate the same way. The types implement `crom::Message`, carry the constants and defaults of
 the definition, and are the same messages ROS 2 nodes exchange; a service type implements

@@ -117,8 +117,7 @@ program"): `crom::rclcpp::init(argc, argv)` starts both, leaving the signals to 
 ```cmake
 find_package(crom_cpp REQUIRED)
 
-find_package(crom_sensor_msgs REQUIRED)
-find_package(crom_geometry_msgs REQUIRED)
+find_package(crom_ros_interfaces REQUIRED)
 
 add_executable(my_node src/my_node.cpp)
 target_link_libraries(my_node crom::crom crom::sensor_msgs crom::geometry_msgs)
@@ -126,16 +125,15 @@ target_link_libraries(my_node crom::crom crom::sensor_msgs crom::geometry_msgs)
 
 ```xml
 <depend>crom_cpp</depend>
-<depend>crom_sensor_msgs</depend>
-<depend>crom_geometry_msgs</depend>
+<depend>crom_ros_interfaces</depend>
 ```
 
 ## Messages
 
-The types of a package of ROS 2 interfaces come from one package that generates them
-once, from the installed definitions, and installs them: `crom_sensor_msgs` for
-`sensor_msgs`, and so on (the usual ones are in [`crom_interfaces`](../crom_interfaces)). Linking `crom::sensor_msgs` is all it takes. They are
-included and named as in ROS 2:
+The types of the usual ROS 2 interface packages come from one package,
+[`crom_ros_interfaces`](../crom_ros_interfaces), which generates them once from the installed
+definitions: `crom::sensor_msgs`, `crom::geometry_msgs` and so on. Linking `crom::sensor_msgs`
+is all it takes. They are included and named as in ROS 2:
 
 ```cpp
 #include "crom/sensor_msgs/msg/laser_scan.hpp"
@@ -213,7 +211,7 @@ the text of an installed type with the types it contains, as ROS 2 bags keep it,
 (`{"version":1,"interfaces":[...],"types":[...]}`): what a recorder needs. Example:
 `system_type_info_cpp`.
 
-For an interface package of your own, or one that has no companion yet, one call does it
+For an interface package of your own, or a ROS 2 one that `crom_ros_interfaces` does not cover, one call does it
 (`crom_idl`):
 
 ```cmake

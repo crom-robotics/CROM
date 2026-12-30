@@ -15,11 +15,7 @@
   <test_depend>crom</test_depend>
   <test_depend>crom_cpp</test_depend>
   <test_depend>crom_py</test_depend>
-  <test_depend>crom_std_msgs</test_depend>
-  <test_depend>crom_example_interfaces</test_depend>
-  <test_depend>crom_geometry_msgs</test_depend>
-  <test_depend>crom_tf2_msgs</test_depend>
-  <test_depend>crom_lifecycle_msgs</test_depend>
+  <test_depend>crom_ros_interfaces</test_depend>
   <!-- The ROS 2 programs, the reference; skipped where ROS 2 is not installed. -->
   <test_depend>rclcpp</test_depend>
   <test_depend>rclcpp_action</test_depend>

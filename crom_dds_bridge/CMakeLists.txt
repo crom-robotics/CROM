@@ -23,7 +23,7 @@ install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(std_msgs REQUIRED)
-  find_package(crom_std_msgs REQUIRED)
+  find_package(crom_ros_interfaces REQUIRED)
   ament_add_gtest(test_bridge test/test_bridge.cpp
     TIMEOUT 120
     ENV RMW_IMPLEMENTATION=rmw_fastrtps_cpp)

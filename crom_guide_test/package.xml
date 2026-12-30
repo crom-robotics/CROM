@@ -16,7 +16,7 @@
   <test_depend>crom</test_depend>
   <test_depend>crom_cpp</test_depend>
   <test_depend>crom_py</test_depend>
-  <test_depend>crom_std_msgs</test_depend>
+  <test_depend>crom_ros_interfaces</test_depend>
   <test_depend>std_msgs</test_depend>
   <test_depend>ros2run</test_depend>
   <test_depend>python3-colcon-common-extensions</test_depend>

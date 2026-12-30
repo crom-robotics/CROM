@@ -141,7 +141,7 @@ mkdir -p ~/my_ws/src/my_robot/src && cd ~/my_ws
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>crom_cpp</depend>
-  <depend>crom_std_msgs</depend>
+  <depend>crom_ros_interfaces</depend>
   <export>
     <build_type>ament_cmake</build_type>
   </export>
@@ -156,7 +156,7 @@ project(my_robot)
 
 find_package(ament_cmake REQUIRED)
 find_package(crom_cpp REQUIRED)
-find_package(crom_std_msgs REQUIRED)
+find_package(crom_ros_interfaces REQUIRED)
 
 foreach(program talker listener)
   add_executable(${program} src/${program}.cpp)

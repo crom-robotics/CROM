@@ -88,8 +88,9 @@ function(crom_cargo_args variable)
       continue()
     endif()
     if(NOT DEFINED _crom_crate_${name})
-      message(FATAL_ERROR "crom_cargo_args: Cargo.toml uses ${name}: find_package(${name}) before "
-        "crom_cargo_args(), and <depend>${name}</depend> in package.xml")
+      message(FATAL_ERROR "crom_cargo_args: Cargo.toml uses ${name}: find_package() the package that "
+        "has it before crom_cargo_args() (crom_ros_interfaces for the usual ROS 2 interfaces), and "
+        "<depend> on it in package.xml")
     endif()
     list(APPEND patched ${name})
     list(APPEND ${variable} "--config" "patch.crates-io.${name}.path=\"${_crom_crate_${name}}\"")
