@@ -653,9 +653,10 @@ the kernel, whether it ran in real time, and a row per primitive in nanoseconds 
 primitive may take, a row each (`"set, 64-byte string",20,50`: its 99th percentile and its
 worst in microseconds, either may be empty), and ends with 2 saying what went past them.
 A robot keeps its own limits next to its system. The measures above are kept in
-`crom_bench/data/wcet`, and the CI checks every change against `crom_bench/limits/ci.csv`:
-limits for a shared machine and a debug build, which catch a wait or a system call in the
-path of the data, not microseconds.
+`crom_bench/data/wcet`, and `crom_bench/limits/shared.csv` keeps limits for a shared machine
+and a debug build, which catch a wait or a system call in the path of the data, not
+microseconds. They are checked by hand, not in the CI, where the load of the runner would
+decide.
 
 Whether the writers of a topic are alive (`has_writer`, `writers`) is known without asking
 the system either. Each process that writes has a word in shared memory that says it died,

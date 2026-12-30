@@ -35,7 +35,9 @@ cycles. Files that end in `-transcribed` hold figures published before they were
 
 ## The gates of the CI
 
-`limits/ci.csv` (the primitives) and `limits/latency_ci.csv` (a topic, CROM to CROM) are
-checked on every change, in a debug build on a shared machine: generous limits that catch a
-call that blocks or a copy too many, not microseconds. Comparisons with ROS 2 stay out of
+`limits/latency_ci.csv` (a topic, CROM to CROM) is checked on every change, in a debug build
+on a shared machine: generous limits that catch a call that blocks or a copy too many, not
+microseconds. `limits/shared.csv` (the primitives) is checked by hand
+(`crom_bench_wcet 1 --limits crom_bench/limits/shared.csv`): in the CI the load of the
+runner decided it. Comparisons with ROS 2 stay out of
 the CI: a shared machine is too noisy for them.

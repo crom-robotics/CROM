@@ -1057,9 +1057,12 @@ name: the repository is public. `--limits FILE` compares it with the most each p
 take (p99 and maximum in microseconds, either may be empty) and exits with 2 naming the row,
 the figure and the limit; a row of the limits that the measure lacks is an error, so a
 renamed primitive cannot switch a limit off. The measures are kept in `crom_bench/data/wcet`,
-and the CI measures one second against `crom_bench/limits/ci.csv`: limits for a shared
-machine and a debug build, p99 only, which catch a wait, a read of `/proc` or a system call
-in the data path, not microseconds. A robot keeps its own limits next to its system.
+and `crom_bench/limits/shared.csv` holds limits for a shared machine and a debug build, p99
+only, which catch a wait, a read of `/proc` or a system call in the data path, not
+microseconds. They are checked by hand, never in the CI: a time limit on a shared runner
+judges the load of the runner, not the code (D-190), so the CI checks only what a measure
+must hold everywhere (every primitive, its samples, an image costs more than a string). A
+robot keeps its own limits next to its system.
 
 **Status.** Implemented. Measurement on a robot with `PREEMPT_RT` is pending. The cycle
 itself waits with an absolute `clock_nanosleep` (Aud-2, 8.2), pre-faults the stack of
