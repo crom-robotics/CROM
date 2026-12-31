@@ -129,6 +129,19 @@ pub fn choose(machine: Option<&str>, domain: u32, local: bool, known: &[KnownRou
     }
 }
 
+/// How far ahead of this machine's clock Zenoh takes the stamps of another one: uhlc rejects
+/// (and stamps again, logging an error for each message) what is more than 500 ms ahead by
+/// default, and it is read only from the environment. Machines of a domain may have any clock
+/// (D-197): 100 years, below the most uhlc takes (2^32 s).
+pub const CLOCK_DELTA_VARIABLE: &str = "UHLC_MAX_DELTA_MS";
+/// See [`CLOCK_DELTA_VARIABLE`].
+pub const CLOCK_DELTA_MS: &str = "3155760000000";
+
+/// The value of [`CLOCK_DELTA_VARIABLE`] for a process: the one it was given, else CROM's.
+pub fn clock_delta() -> String {
+    std::env::var(CLOCK_DELTA_VARIABLE).unwrap_or_else(|_| CLOCK_DELTA_MS.to_string())
+}
+
 /// The variables a ROS 2 program needs to see what `reach` reaches, in order: a value, or
 /// `None` to remove one the terminal may have. `session` is the secured session of this
 /// computer (`crom security`), if any; `rust_log`, what the terminal says already.
@@ -146,6 +159,7 @@ pub fn environment(
         ("ROS_DOMAIN_ID".to_string(), Some(domain.to_string())),
         ("RMW_IMPLEMENTATION".to_string(), Some("rmw_zenoh_cpp".to_string())),
         ("ZENOH_CONFIG_OVERRIDE".to_string(), endpoint.map(|e| format!("connect/endpoints=[\"{e}\"];mode=\"client\""))),
+        (CLOCK_DELTA_VARIABLE.to_string(), Some(clock_delta())),
     ];
     if secured {
         let Some(session) = session else {
@@ -192,12 +206,13 @@ fn environ_value(environ: &[u8], name: &str) -> Option<String> {
 
 /// Whether a process with `environ` sees what `wanted` (the variables of [`environment`])
 /// says: each variable that decides what a ROS 2 program sees has the same value, or is
-/// missing where `wanted` removes it. `RUST_LOG` does not decide it.
+/// missing where `wanted` removes it. `RUST_LOG` and the clock delta of Zenoh do not decide it:
+/// they do not change what it reaches.
 #[must_use]
 pub fn sees_as(environ: &[u8], wanted: &[(String, Option<String>)]) -> bool {
     wanted
         .iter()
-        .filter(|(name, _)| name != "RUST_LOG")
+        .filter(|(name, _)| name != "RUST_LOG" && name != CLOCK_DELTA_VARIABLE)
         .all(|(name, value)| environ_value(environ, name).as_deref() == value.as_deref())
 }
 
@@ -273,9 +288,10 @@ mod tests {
             ("ZENOH_CONFIG_OVERRIDE".to_string(), Some("connect/endpoints=[\"tls/r:7447\"]".to_string())),
             ("ZENOH_SESSION_CONFIG_URI".to_string(), None),
             ("RUST_LOG".to_string(), Some("warn".to_string())),
+            (CLOCK_DELTA_VARIABLE.to_string(), Some(CLOCK_DELTA_MS.to_string())),
         ];
         let same = b"HOME=/h\0ROS_DOMAIN_ID=0\0ZENOH_CONFIG_OVERRIDE=connect/endpoints=[\"tls/r:7447\"]\0";
-        assert!(sees_as(same, &wanted), "RUST_LOG does not decide it");
+        assert!(sees_as(same, &wanted), "RUST_LOG and the clock delta do not decide it");
         // Another router, none, one where none is wanted, a name that only starts the same.
         assert!(!sees_as(b"ROS_DOMAIN_ID=0\0ZENOH_CONFIG_OVERRIDE=x\0", &wanted));
         assert!(!sees_as(b"ROS_DOMAIN_ID=0\0", &wanted));
@@ -380,6 +396,10 @@ mod tests {
         let v = environment(&r("tls/10.0.0.9:7447"), Some(session), None).unwrap();
         assert_eq!(get(&v, "ROS_DOMAIN_ID"), Some(Some("3".into())));
         assert_eq!(get(&v, "RMW_IMPLEMENTATION"), Some(Some("rmw_zenoh_cpp".into())));
+        // Zenoh takes the stamps of a machine with any clock (D-197), unless the terminal said
+        if std::env::var_os(CLOCK_DELTA_VARIABLE).is_none() {
+            assert_eq!(get(&v, CLOCK_DELTA_VARIABLE), Some(Some(CLOCK_DELTA_MS.into())));
+        }
         assert_eq!(
             get(&v, "ZENOH_CONFIG_OVERRIDE"),
             Some(Some("connect/endpoints=[\"tls/10.0.0.9:7447\"];mode=\"client\"".into()))

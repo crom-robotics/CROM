@@ -928,7 +928,10 @@ trusts the authority, not a host name, so the same files work whatever address a
 is reached at. Its key (`ca.key`) lets new members in: keep it private. The certificates are
 valid from 1970, so that a machine whose clock is not set (a robot computer that boots in
 1970) takes them; an authority made before that is signed again with its own key and name
-the next time it is used, and what it signed stays valid (D-197).
+the next time it is used, and what it signed stays valid (D-197). For the same reason every
+process CROM starts gets `UHLC_MAX_DELTA_MS` (Zenoh's logical clock takes the stamps of a
+machine far ahead instead of rejecting them), and the lines above say it for a router and
+nodes started by hand.
 
 As the name is not checked, every Zenoh session warns `Skipping name verification of TLS
 server` when it connects. It is expected: to get in, a machine needs a certificate of your

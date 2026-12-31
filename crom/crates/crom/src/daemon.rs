@@ -237,6 +237,8 @@ pub fn start(domain: &Domain) -> Result<PathBuf, String> {
         .arg(&program)
         .env("ROS_DOMAIN_ID", domain.id().to_string())
         .env("CROM_SHM_DIR", domain.shm_dir())
+        // Zenoh takes the stamps of machines with any clock (D-197)
+        .env(crom_core::routers::CLOCK_DELTA_VARIABLE, crom_core::routers::clock_delta())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log)

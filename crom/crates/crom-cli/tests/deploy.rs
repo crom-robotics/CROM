@@ -223,6 +223,8 @@ fn the_scripts_run_in_the_environment_of_their_release() {
     assert!(at("release=\"$(cd \"$(dirname \"$0\")/..\" && pwd -P)\"") < at("source \"$release/env/activate.sh\""));
     assert!(at("activate.sh") < at("install/setup.bash"));
     assert!(easynav.contains("export ROS_DOMAIN_ID=7\n"));
+    // Zenoh takes the stamps of machines with any clock (D-197), unless the robot says otherwise
+    assert!(easynav.contains("export UHLC_MAX_DELTA_MS=\"${UHLC_MAX_DELTA_MS:-3155760000000}\"\n"), "{easynav}");
     assert!(easynav.contains("export RMW_IMPLEMENTATION='rmw_zenoh_cpp'\n"));
     assert!(easynav.contains("export GREETING='it'\\''s here'\n"), "a quote in a value: {easynav}");
     assert!(at("cd \"$release/src\"") < at("exec system_main --ros-args --params-file config/easynav.yaml"));
@@ -678,7 +680,8 @@ fn what_the_doctor_finds_and_what_it_says_to_do() {
     fail("writable", "no", "cannot be created or written");
     fail("free_kb", "500000", "needs more than 1 GiB");
     warn("free_kb", "3000000", "a few releases fit");
-    warn("ntp", "no", "install chrony");
+    // A clock no system keeps is no fault: CROM keeps one time for the domain (D-197)
+    assert_eq!(level_of(&checks(&with("ntp", "no")), "CROM keeps one time"), Level::Ok);
     warn("shm_kb", "65536", "a navigation stack");
     warn("shm_kb", "524288", "a navigation stack");
     fail("shm_kb", "", "there is no /dev/shm");
@@ -708,7 +711,7 @@ fn what_the_doctor_finds_and_what_it_says_to_do() {
         c.iter().all(|c| !c.text.contains("realtime") && !c.text.contains("memory limits") && !c.text.contains("nice")),
         "{c:#?}"
     );
-    let (text, ready) = doctor::report(&plain.machines[0], &checks(&with("ntp", "no")));
+    let (text, ready) = doctor::report(&plain.machines[0], &checks(&with("shm_kb", "65536")));
     assert!(ready && text.ends_with("ready, with 1 warning(s)\n"), "{text}");
     let (text, ready) = doctor::report(&plain.machines[0], &checks(&with("linger", "no")));
     assert!(!ready && text.contains("FAIL") && text.ends_with("not ready: 1 problem(s) to fix first\n"), "{text}");

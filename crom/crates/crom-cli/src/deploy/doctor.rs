@@ -202,9 +202,10 @@ pub fn evaluate(system: &System, machine: &Machine, answers: &str) -> Vec<Check>
 
     match get("ntp") {
         "yes" => say(Level::Ok, "its clock is synchronized".to_string()),
+        // Nothing of CROM needs it (D-27, D-197): the machines of the domain keep one time
         _ => say(
-            Level::Warn,
-            "its clock is not synchronized: the times of different machines will not agree (install chrony)"
+            Level::Ok,
+            "its clock is not synchronized by the system: CROM keeps one time for the machines of the domain"
                 .to_string(),
         ),
     }

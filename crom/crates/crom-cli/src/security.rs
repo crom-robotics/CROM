@@ -794,14 +794,17 @@ fn how_to_join(files: &Files) -> String {
     let (router, session) = (paths::router_file(&files.dir), paths::session_file(&files.dir));
     format!(
         "Everything has to use it, or it is not seen:\n  \
-         the router:   {ROUTER_VARIABLE}={} ros2 run rmw_zenoh_cpp rmw_zenohd\n  \
+         the router:   {ROUTER_VARIABLE}={} {clock}={delta} ros2 run rmw_zenoh_cpp rmw_zenohd\n  \
          ROS 2 nodes:  export {SESSION_VARIABLE}={}   (each shell, or ~/.bashrc)\n  \
+         \x20             export {clock}={delta}   (machines with any clock, D-197)\n  \
          \x20             export RUST_LOG={LOG_FILTER}   (optional: hides \"Skipping name\n  \
          \x20             verification of TLS server\", expected: members are checked by certificate)\n  \
          cromd:        takes it when it starts (crom daemon restart)\n\
          crom security disable turns it off.\n",
         router.display(),
-        session.display()
+        session.display(),
+        clock = crom_core::routers::CLOCK_DELTA_VARIABLE,
+        delta = crom_core::routers::CLOCK_DELTA_MS,
     )
 }
 
