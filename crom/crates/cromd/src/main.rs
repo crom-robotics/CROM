@@ -271,6 +271,7 @@ fn main() {
     config.verbose = true;
     config.clock = clock;
     config.time_reference = reference;
+    config.observer = autostarted;
     config.realtime = !args.no_realtime;
     config.pretend_clock_offset_ns = pretend;
     // The clock follows /clock by itself while a node publishes it (crom clock pin to fix it).

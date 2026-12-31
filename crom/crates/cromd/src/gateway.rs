@@ -18,7 +18,8 @@ use crate::common::Common;
 use crate::numbering::{Gaps, Numbering};
 use crate::services::{Context, Services, SlotReader, Step};
 use crate::slot::GatewaySlot;
-use crate::timeline::{self, Change, Clocks};
+use crom_core::headers::TypeHeaders;
+use crom_core::timeline::{self, Change, Clocks};
 use crom::blackbox::Kind;
 use crom::shape::Class;
 use crom::DomainTable as _;
@@ -86,6 +87,9 @@ pub struct GatewayConfig {
     pub interfaces: crom_idl::ShareDirs,
     /// This machine is the reference of the common time of the domain (D-27).
     pub time_reference: bool,
+    /// Started on demand by a tool or a program, not by a system: it looks at the time of
+    /// the domain and never sets it for a machine of a system (D-197).
+    pub observer: bool,
     /// What this daemon tells others its clock says is this far from it: a machine whose
     /// clock is off, to try the common time on one computer. Zero otherwise.
     pub pretend_clock_offset_ns: i64,
@@ -161,6 +165,7 @@ impl GatewayConfig {
             clock: ClockPolicy::Auto,
             interfaces: crom_idl::ShareDirs::from_env(),
             time_reference: false,
+            observer: false,
             pretend_clock_offset_ns: 0,
             router_at: String::new(),
             security: None,
@@ -1697,9 +1702,8 @@ impl State {
                 own: gid_prefix(&self.zid),
                 counters: self.counters.clone(),
                 clock: self.clock.clone(),
-                interfaces: self.config.interfaces.clone(),
                 clocks: self.outside_clocks.clone(),
-                headers: Mutex::new(Headers::Unknown),
+                headers: TypeHeaders::new(&record.ros_type, self.config.interfaces.clone()),
                 arrivals: self.arrivals.clone(),
                 wire: crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0),
                 integrity: record.integrity,
@@ -2134,46 +2138,6 @@ impl Forwarder {
 }
 
 // Writes the samples of one external topic into shared memory.
-// Where the headers of a type are, to move their stamps.
-enum Headers {
-    // Not looked for yet.
-    Unknown,
-    // Its definition could not be read, at that time.
-    Missing(Instant),
-    Known(crom_idl::cdr::Codec, HeaderLayout),
-}
-
-// Where a type has its headers, known once from its definition: most messages need no walk
-// to find the first one (D-131).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum HeaderLayout {
-    // None at all: nothing to look for.
-    Without,
-    // Its first field is one: its stamp right after the encapsulation.
-    First,
-    // Somewhere else: found by walking the message.
-    Inside,
-}
-
-// Where the stamp of a header that is the first field of a message is.
-const FIRST_STAMP_AT: usize = 4;
-
-fn header_layout(description: &crom_idl::TypeDescription) -> HeaderLayout {
-    let main = &description.type_description;
-    let is_header = |name: &str| name == HEADER_TYPE;
-    let first_is = main.fields.first().is_some_and(|f| f.ty.type_id() == 1 && is_header(f.ty.nested_type_name()));
-    if is_header(&main.type_name) || first_is {
-        HeaderLayout::First
-    } else if description.referenced_type_descriptions.iter().any(|t| is_header(&t.type_name)) {
-        HeaderLayout::Inside
-    } else {
-        HeaderLayout::Without
-    }
-}
-
-// How long a definition that could not be read waits before it is read again.
-const HEADERS_RETRY: Duration = Duration::from_secs(5);
-
 // What one external topic writes into shared memory, behind one lock.
 #[derive(Default)]
 struct Inflow {
@@ -2199,11 +2163,10 @@ struct InboundSink {
     own: [u8; GID_SESSION_LEN],
     counters: Arc<Counters>,
     clock: Arc<crom_shm::ClockReader>,
-    interfaces: crom_idl::ShareDirs,
     // The clocks outside, shared with every other topic that comes in (D-28).
     clocks: Arc<Mutex<Clocks>>,
     // Where the headers of the type are, once its description was looked for.
-    headers: Mutex<Headers>,
+    headers: TypeHeaders,
     // Whether it was said that its slot cannot be made: said once, never silent.
     told: std::sync::atomic::AtomicBool,
     // The stamps of what came, while a simulator is driven (D-62 (2)).
@@ -2226,30 +2189,9 @@ const CLOCK_TYPE: &str = "rosgraph_msgs/msg/Clock";
 // What changed in the clocks outside, said in the log of the daemon and the box.
 fn say(voice: &crate::blackbox::Voice, changes: &[Change]) {
     for change in changes {
-        let text = match change {
-            Change::Started(by, topics) => format!(
-                "a clock outside is {} ({}): the stamps of its headers are moved to this machine's",
-                timeline::how_far(*by),
-                topics.join(", ")
-            ),
-            Change::Corrected(from, to, topics) => format!(
-                "a clock outside went from {} to {} ({}): its stamps are moved by that now",
-                timeline::how_far(*from),
-                timeline::how_far(*to),
-                topics.join(", ")
-            ),
-            Change::Stopped(by, topics) => format!(
-                "a clock outside is {} now ({}): its stamps are left as they come",
-                timeline::how_far(*by),
-                topics.join(", ")
-            ),
-        };
-        voice.say(Kind::Clock, crom::Level::Warn, &text);
+        voice.say(Kind::Clock, crom::Level::Warn, &change.text());
     }
 }
-
-/// The header whose stamps are moved to the clock of this machine.
-const HEADER_TYPE: &str = "std_msgs/msg/Header";
 
 // The clock of the domain following `/clock`; dropped, it is the one of the system again.
 struct SimClock {
@@ -2519,7 +2461,7 @@ impl InboundSink {
                 self.move_stamps(buffer, a, live);
             }
             if self.arrivals.active() {
-                first = self.first_header(buffer).and_then(|at| timeline::stamp_at(buffer, at));
+                first = self.headers.first(buffer).and_then(|at| timeline::stamp_at(buffer, at));
             }
             true
         });
@@ -2556,60 +2498,16 @@ impl InboundSink {
     // same for every topic that comes from it.
     // Where the headers of a message of this topic are.
     // Where the headers of a message of this type are, the definition read the first time.
-    fn with_headers<R>(&self, f: impl FnOnce(Option<(&crom_idl::cdr::Codec, HeaderLayout)>) -> R) -> R {
-        let mut headers = self.headers.lock().unwrap_or_else(|e| e.into_inner());
-        // A definition that could not be read (being installed, or written at that very
-        // moment) is read again a while later, not given up for good.
-        let retry = match &*headers {
-            Headers::Unknown => true,
-            Headers::Missing(since) => since.elapsed() >= HEADERS_RETRY,
-            Headers::Known(..) => false,
-        };
-        if retry {
-            let mut registry = crom_idl::Registry::new(self.interfaces.clone());
-            let layout = registry.description(&self.record.ros_type).map(|d| header_layout(&d));
-            *headers = match (crom_idl::cdr::Codec::new(&mut registry, &self.record.ros_type), layout) {
-                (Ok(codec), Ok(layout)) => Headers::Known(codec, layout),
-                _ => Headers::Missing(Instant::now()),
-            };
-        }
-        match &*headers {
-            Headers::Known(codec, layout) => f(Some((codec, *layout))),
-            _ => f(None),
-        }
-    }
-
-    // Every header of `bytes`: a walk of the message, for when their stamps are moved.
-    fn headers_in(&self, bytes: &[u8]) -> Vec<usize> {
-        self.with_headers(|known| match known {
-            Some((_, HeaderLayout::Without)) | None => Vec::new(),
-            Some((codec, _)) => codec.find(bytes, HEADER_TYPE).unwrap_or_default(),
-        })
-    }
-
-    // The first header of `bytes`, without walking the message where its type has it first.
-    fn first_header(&self, bytes: &[u8]) -> Option<usize> {
-        self.with_headers(|known| match known? {
-            (_, HeaderLayout::Without) => None,
-            (_, HeaderLayout::First) => (bytes.len() >= FIRST_STAMP_AT + 8).then_some(FIRST_STAMP_AT),
-            (codec, HeaderLayout::Inside) => codec.find(bytes, HEADER_TYPE).ok()?.first().copied(),
-        })
-    }
-
     fn move_stamps(&self, bytes: &mut [u8], attachment: &Attachment, live: bool) {
-        let Some(first) = self.first_header(bytes) else { return };
-        let shift = {
-            let mut clocks = self.clocks.lock().unwrap_or_else(|e| e.into_inner());
-            if live {
-                let stamp = timeline::stamp_at(bytes, first);
-                say(&self.voice, &clocks.judge(attachment.gid, stamp, attachment.timestamp_ns));
-            }
-            clocks.shift(&attachment.gid)
-        };
-        // Moved (a clock off by more than a little): every header, found by a walk.
-        if let Some(shift) = shift {
-            timeline::shift_stamps(bytes, &self.headers_in(bytes), shift);
-        }
+        let changes = crom_core::headers::move_stamps(
+            &self.clocks,
+            &self.headers,
+            bytes,
+            attachment.gid,
+            attachment.timestamp_ns,
+            live,
+        );
+        say(&self.voice, &changes);
     }
 
     // As many of the last messages as the readers asked for, while they fit in what a
@@ -2879,36 +2777,6 @@ mod tests {
         // A topic that becomes one of here.
         assert_eq!(still_untold_qos(&external, &mut told, |_| true).len(), 1);
         assert_eq!(told.len(), 2);
-    }
-
-    #[test]
-    fn where_the_headers_of_a_type_are_is_known_once_and_agrees_with_a_walk() {
-        let mut registry = crom_idl::Registry::new(crom_idl::ShareDirs::from_env());
-        if registry.description("sensor_msgs/msg/Image").is_err() {
-            eprintln!("the ROS 2 messages are not installed here: not tried");
-            return;
-        }
-        for (ros_type, layout) in [
-            ("std_msgs/msg/String", HeaderLayout::Without),
-            ("geometry_msgs/msg/Twist", HeaderLayout::Without),
-            ("std_msgs/msg/Header", HeaderLayout::First),
-            ("sensor_msgs/msg/Image", HeaderLayout::First),
-            ("nav_msgs/msg/Odometry", HeaderLayout::First),
-            ("tf2_msgs/msg/TFMessage", HeaderLayout::Inside),
-            ("visualization_msgs/msg/MarkerArray", HeaderLayout::Inside),
-        ] {
-            let description = registry.description(ros_type).unwrap();
-            assert_eq!(header_layout(&description), layout, "{ros_type}");
-            // Where it says the first stamp is, a walk of a message of that type says so too.
-            let codec = crom_idl::cdr::Codec::new(&mut registry, ros_type).unwrap();
-            let bytes = codec.encode(&codec.zero()).unwrap();
-            let walked = codec.find(&bytes, HEADER_TYPE).unwrap();
-            match layout {
-                HeaderLayout::First => assert_eq!(walked.first(), Some(&FIRST_STAMP_AT), "{ros_type}"),
-                HeaderLayout::Without => assert!(walked.is_empty(), "{ros_type}"),
-                HeaderLayout::Inside => {}
-            }
-        }
     }
 
     #[test]

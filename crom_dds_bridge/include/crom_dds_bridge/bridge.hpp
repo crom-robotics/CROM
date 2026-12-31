@@ -287,7 +287,12 @@ private:
     }
     const auto & raw = message.get_rcl_serialized_message();
     try {
-      it->second.out.set(raw.buffer, raw.buffer_length);
+      // Its stamps to this machine's clock when the publisher's machine has another (D-197)
+      const auto said = it->second.out.set_from_outside(raw.buffer, raw.buffer_length,
+          gid.data(), info.get_rmw_message_info().source_timestamp);
+      if (!said.empty()) {
+        component_.warn(said.substr(0, said.size() - 1));
+      }
       ++link.messages;
     } catch (const crom::Error & error) {
       ++link.refused;

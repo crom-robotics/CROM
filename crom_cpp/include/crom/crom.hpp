@@ -1356,6 +1356,19 @@ public:
     return seq;
   }
 
+  /// Publishes a copy of what a publisher outside CROM (`gid`, 16 bytes) sent at `sent_ns`
+  /// by the clock of its machine: when that clock is off, the stamps of its headers are
+  /// moved to the clock of the domain, as the gateway of cromd does (D-197). Returns what
+  /// was learnt of the clocks outside, a line each, to be said (empty most times).
+  std::string set_from_outside(
+    const std::uint8_t * data, std::size_t size, const std::uint8_t * gid, std::int64_t sent_ns)
+  {
+    char said[1024] = {0};
+    detail::check(crom_out_set_outside(live_(), data, size, gid, sent_ns, nullptr, said,
+      sizeof(said)));
+    return said;
+  }
+
 private:
   friend class Inputs;
   friend class Component;

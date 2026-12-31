@@ -205,6 +205,7 @@ fn who_the_reference_is() {
         zid: zid.into(),
         host: host.into(),
         reference,
+        observer: false,
         synchronized,
     };
     let laptop = peer("z3", "laptop", false, true);
@@ -230,13 +231,48 @@ fn who_the_reference_is() {
 
 #[test]
 fn tokens_and_answers_go_and_come() {
-    let p = Peer { zid: "abc".into(), host: "my robot/2".into(), reference: true, synchronized: false };
+    let p = Peer { zid: "abc".into(), host: "my robot/2".into(), reference: true, observer: false, synchronized: false };
     assert_eq!(p.token_tail(), "ref/nosync/my robot/2");
     assert_eq!(Peer::parse("abc", &p.token_tail()), Some(p));
     assert!(Peer::parse("x", "-/sync/h").unwrap().synchronized);
     for bad in ["", "ref", "ref/maybe/h", "yes/sync/h", "-/sync"] {
         assert!(Peer::parse("x", bad).is_none(), "{bad}");
     }
+    // An observer says so, and is read back as one; told to be the reference, it is that
+    let obs = Peer { zid: "o".into(), host: "laptop".into(), reference: false, observer: true, synchronized: true };
+    assert_eq!(obs.token_tail(), "obs/sync/laptop");
+    assert_eq!(Peer::parse("o", &obs.token_tail()), Some(obs.clone()));
+    let told = Peer { reference: true, ..obs };
+    assert_eq!(told.token_tail(), "ref/sync/laptop");
     assert_eq!(decode_answer(&encode_answer(-5, OFFSET)), Some((-5, OFFSET)));
     assert_eq!(decode_answer(&[1, 2, 3]), None);
+}
+
+#[test]
+fn an_observer_never_steers_the_time_of_a_systems_machine() {
+    let peer = |zid: &str, host: &str, observer: bool, synchronized: bool| Peer {
+        zid: zid.into(),
+        host: host.into(),
+        reference: false,
+        observer,
+        synchronized,
+    };
+    // A robot that no system keeps synchronized (it booted in 1970), and a laptop with NTP
+    // that came to look: the robot is the reference, and the laptop follows it
+    let robot = peer("z1", "robot", false, false);
+    let laptop = peer("z0", "a-laptop", true, true);
+    for peers in [[robot.clone(), laptop.clone()], [laptop.clone(), robot.clone()]] {
+        assert_eq!(reference(&peers).unwrap().zid, "z1");
+    }
+    assert!(follows(&laptop, &robot), "the laptop shows the robot's time");
+    assert!(!follows(&robot, &robot));
+    // Two machines of a system: the synchronized one first, as before
+    let arm = peer("z2", "arm", false, true);
+    assert_eq!(reference(&[robot.clone(), laptop.clone(), arm.clone()]).unwrap().zid, "z2");
+    // Only observers (a simulation on a PC): the rule of D-27 among them
+    let other = peer("z3", "b-pc", true, false);
+    assert_eq!(reference(&[other.clone(), laptop.clone()]).unwrap().zid, "z0");
+    // An observer told to be the reference, on purpose, is it
+    let told = Peer { reference: true, ..laptop.clone() };
+    assert_eq!(reference(&[robot.clone(), told]).unwrap().zid, "z0");
 }

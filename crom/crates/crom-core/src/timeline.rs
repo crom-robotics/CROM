@@ -102,6 +102,28 @@ pub enum Change {
     Stopped(i64, Vec<String>),
 }
 
+impl Change {
+    /// What it is, in words: as `cromd` and `crom_dds_bridge` say it.
+    pub fn text(&self) -> String {
+        match self {
+            Change::Started(by, topics) => format!(
+                "a clock outside is {} ({}): the stamps of its headers are moved to this machine's",
+                how_far(*by),
+                topics.join(", ")
+            ),
+            Change::Corrected(from, to, topics) => format!(
+                "a clock outside went from {} to {} ({}): its stamps are moved by that now",
+                how_far(*from),
+                how_far(*to),
+                topics.join(", ")
+            ),
+            Change::Stopped(by, topics) => {
+                format!("a clock outside is {} now ({}): its stamps are left as they come", how_far(*by), topics.join(", "))
+            }
+        }
+    }
+}
+
 /// The clocks outside, as seen from here.
 #[derive(Debug, Clone, Default)]
 pub struct Clocks {

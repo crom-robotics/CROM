@@ -621,3 +621,67 @@ fn with_ros_2_a_restricted_laptop_publishes_and_reads_only_what_it_is_given() {
 fn the_log_filter_told_to_ros_2_nodes_is_the_one_cromd_uses() {
     assert_eq!(crom_core::security::LOG_FILTER, crom_zenoh::session::LOG_FILTER);
 }
+
+// What openssl says of a certificate: `-startdate`, `-pubkey`...
+fn x509(cert: &Path, what: &str) -> String {
+    let o = Command::new("openssl").args(["x509", "-noout", what, "-in"]).arg(cert).output().unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+// Whether `cert` is taken by a machine whose clock says `at` (seconds since 1970).
+fn verifies_at(ca: &Path, cert: &Path, at: i64) -> bool {
+    let at = at.to_string();
+    let mut c = Command::new("openssl");
+    c.args(["verify", "-attime", &at, "-CAfile"]).arg(ca).arg(cert);
+    c.output().unwrap().status.success()
+}
+
+#[test]
+fn a_machine_whose_clock_says_1970_takes_the_certificates() {
+    if !have_openssl() {
+        return;
+    }
+    // An authority and a member made before D-197: valid from the day they were made
+    let d = Dir::new("from1970");
+    std::fs::create_dir_all(&d.0).unwrap();
+    let ossl = |args: &[&str]| {
+        let o = Command::new("openssl").current_dir(&d.0).args(args).output().unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+    };
+    ossl(&[
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "ca.key",
+        "-out", "ca.pem", "-days", "3650", "-subj", "/CN=CROM authority of before",
+    ]);
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim().to_string();
+    ossl(&[
+        "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "old.key", "-out",
+        "old.csr", "-subj", &format!("/CN={host}"),
+    ]);
+    ossl(&["x509", "-req", "-in", "old.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-set_serial", "7", "-out",
+        "old.pem", "-days", "3650"]);
+    let (ca, old) = (d.file("ca.pem"), d.file("old.pem"));
+    let key_before = x509(&ca, "-pubkey");
+    let day_one = 86_400;
+    assert!(!verifies_at(&ca, &old, day_one), "before D-197 a machine in 1970 refused them");
+
+    let on = crom(&d.0, &["enable"], false);
+    assert!(on.status.success(), "{}", text(&on));
+    // The authority, signed again: from 1970, with the same key and name
+    assert!(x509(&ca, "-startdate").ends_with("1970 GMT"), "{}", x509(&ca, "-startdate"));
+    assert_eq!(x509(&ca, "-pubkey"), key_before);
+    assert!(x509(&ca, "-subject").contains("CROM authority of before"));
+    // What it signed before is still good today
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    assert!(verifies_at(&ca, &old, now));
+    // This machine's own certificate: from 1970, taken by a machine whose clock says so
+    let mine = d.file("machine.pem");
+    assert!(x509(&mine, "-startdate").ends_with("1970 GMT"));
+    assert!(verifies_at(&ca, &mine, day_one));
+    assert!(verifies_at(&ca, &mine, now));
+
+    // Enabled again: nothing is made again
+    let (ca_bytes, mine_bytes) = (std::fs::read(&ca).unwrap(), std::fs::read(&mine).unwrap());
+    assert!(crom(&d.0, &["enable"], false).status.success());
+    assert_eq!(std::fs::read(&ca).unwrap(), ca_bytes);
+    assert_eq!(std::fs::read(&mine).unwrap(), mine_bytes);
+}

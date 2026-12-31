@@ -3247,11 +3247,13 @@ impl Port for BytesOut {
 #[derive(Debug)]
 pub struct BytesOut {
     raw: RawOut,
+    // Where the headers of its type are, the first time something comes from outside.
+    headers: Option<crom_core::headers::TypeHeaders>,
 }
 
 impl BytesOut {
     pub(crate) fn new(raw: RawOut) -> Self {
-        BytesOut { raw }
+        BytesOut { raw, headers: None }
     }
 
     /// Fully qualified topic name.
@@ -3296,6 +3298,41 @@ impl BytesOut {
         })
     }
 
+    /// Publishes a copy of `bytes`, which a publisher outside CROM (`gid`) sent at `sent_ns`
+    /// by the clock of its machine: when that clock is off, the stamps of its headers are
+    /// moved to the clock of the domain in the copy itself (D-28, D-197), as the gateway of
+    /// `cromd` does. Returns its sequence number and what was learnt of the clocks outside,
+    /// to be said.
+    pub fn set_from_outside(
+        &mut self,
+        bytes: &[u8],
+        gid: [u8; 16],
+        sent_ns: i64,
+    ) -> Result<(u64, Vec<crom_core::timeline::Change>), Error> {
+        if !is_cdr(bytes) {
+            return Err(not_cdr(self.raw.topic()));
+        }
+        let clocks = crate::outside::clocks();
+        let arrival = self.raw.clock.now().nanoseconds();
+        let (_, mut said) = clocks.lock().unwrap_or_else(|e| e.into_inner()).observe(gid, self.raw.topic(), sent_ns, arrival);
+        let ros_type = &self.raw.record.ros_type;
+        let headers = self
+            .headers
+            .get_or_insert_with(|| crom_core::headers::TypeHeaders::new(ros_type, crom_idl::ShareDirs::from_env()));
+        let mut moved = Vec::new();
+        let seq = self.raw.set_in_place(|buffer| {
+            let n = bytes.len();
+            // Too small: it grows to that and is asked again.
+            if let Some(into) = buffer.get_mut(..n) {
+                into.copy_from_slice(bytes);
+                moved = crom_core::headers::move_stamps(clocks, headers, into, gid, sent_ns, true);
+            }
+            Ok(n)
+        })?;
+        said.extend(moved);
+        Ok((seq, said))
+    }
+
     /// Moves this output to another topic name, while running. See [`Out::remap`].
     pub fn remap(&mut self, name: &str) -> Result<(), Error> {
         self.raw.remap(name)
@@ -3310,6 +3347,138 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const TYPE: &str = "std_msgs/msg/UInt8MultiArray";
+
+    // A std_msgs/msg/Header in CDR: its stamp, and a frame of one letter.
+    fn header(ns: i64) -> Vec<u8> {
+        let mut b = vec![0, 1, 0, 0];
+        b.extend((ns.div_euclid(1_000_000_000) as i32).to_le_bytes());
+        b.extend((ns.rem_euclid(1_000_000_000) as u32).to_le_bytes());
+        b.extend(2u32.to_le_bytes());
+        b.extend(b"f\0");
+        b
+    }
+
+    fn stamp_of(b: &[u8]) -> i64 {
+        let sec = i32::from_le_bytes(b[4..8].try_into().unwrap());
+        let nsec = u32::from_le_bytes(b[8..12].try_into().unwrap());
+        i64::from(sec) * 1_000_000_000 + i64::from(nsec)
+    }
+
+    // What a publisher outside CROM sends with the clock of a machine 1.5 s behind reaches its
+    // readers with the stamps of the domain, once that clock is known (D-28, D-197); what has
+    // no header passes as it came.
+    #[test]
+    fn what_comes_from_outside_with_a_clock_behind_is_moved_to_the_clock_of_the_domain() {
+        if crom_idl::Registry::new(crom_idl::ShareDirs::from_env()).description("std_msgs/msg/Header").is_err() {
+            eprintln!("the ROS 2 messages are not installed here: not tried");
+            return;
+        }
+        let t = TestDomain::new();
+        let mut c = Component::builder("outside").domain(t.domain()).build().unwrap();
+        let ty = "std_msgs/msg/Header";
+        let mut input = c.connect_in_bytes("/outside", ty, Options::default()).unwrap();
+        let mut out = c.connect_out_bytes("/outside", ty, Options::with_capacity(64)).unwrap();
+        let (behind, gid) = (1_500_000_000i64, [7u8; 16]);
+        let mut said = Vec::new();
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let theirs = c.now().nanoseconds() - behind;
+            let (_, changes) = out.set_from_outside(&header(theirs), gid, theirs).unwrap();
+            said.extend(changes);
+            let (bytes, _) = input.take().unwrap().unwrap();
+            seen.push((theirs, stamp_of(bytes)));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The first ones pass as sent, until the clock is known; then they are moved by it
+        assert_eq!(seen[0].1, seen[0].0, "the first one, before its clock is known");
+        let (theirs, moved) = *seen.last().unwrap();
+        assert!((moved - theirs - behind).abs() < 20_000_000, "moved by {} ms", (moved - theirs) / 1_000_000);
+        assert!(
+            matches!(said.first(), Some(crom_core::timeline::Change::Started(by, topics))
+                if (by - behind).abs() < 20_000_000 && topics == &["/outside".to_string()]),
+            "{said:?}"
+        );
+        // Without a header: as it came
+        let raw = c.connect_out_bytes("/outside_raw", TYPE, Options::with_capacity(64)).unwrap();
+        let mut raw = raw;
+        let mut raw_in = c.connect_in_bytes("/outside_raw", TYPE, Options::default()).unwrap();
+        let message = [0u8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 9, 9];
+        raw.set_from_outside(&message, gid, 0).unwrap();
+        assert_eq!(raw_in.take().unwrap().unwrap().0, &message);
+    }
+
+    // A tf2_msgs/msg/TFMessage of `n` transforms in CDR, stamped at `ns`.
+    fn tf_message(n: usize, ns: i64) -> Vec<u8> {
+        let mut b = vec![0u8, 1, 0, 0];
+        let align = |b: &mut Vec<u8>, to: usize| {
+            while (b.len() - 4) % to != 0 {
+                b.push(0);
+            }
+        };
+        let string = |b: &mut Vec<u8>, text: &str| {
+            align(b, 4);
+            b.extend((text.len() as u32 + 1).to_le_bytes());
+            b.extend(text.as_bytes());
+            b.push(0);
+        };
+        b.extend((n as u32).to_le_bytes());
+        for i in 0..n {
+            align(&mut b, 4);
+            b.extend((ns.div_euclid(1_000_000_000) as i32).to_le_bytes());
+            b.extend((ns.rem_euclid(1_000_000_000) as u32).to_le_bytes());
+            string(&mut b, "odom");
+            string(&mut b, &format!("link_{i}"));
+            align(&mut b, 8);
+            for v in [1.0f64, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0] {
+                b.extend(v.to_le_bytes());
+            }
+        }
+        b
+    }
+
+    // What moving the stamps costs (D-197): `set` against `set_from_outside`, for a header, a
+    // 1.7 MB cloud (one header, at its start) and /tf of 10 transforms (walked), with stamps
+    // left as they are and moved. `cargo test -p crom --lib -- --ignored --nocapture cost_of`
+    #[test]
+    #[ignore]
+    fn cost_of_moving_stamps() {
+        let t = TestDomain::new();
+        let mut c = Component::builder("cost").domain(t.domain()).build().unwrap();
+        let cases: [(&str, &str, Box<dyn Fn(i64) -> Vec<u8>>); 3] = [
+            ("header", "std_msgs/msg/Header", Box::new(header)),
+            ("cloud 1.7 MB", "std_msgs/msg/Header", Box::new(|ns| {
+                let mut b = header(ns);
+                b.resize(1_700_000, 0);
+                b
+            })),
+            ("/tf of 10", "tf2_msgs/msg/TFMessage", Box::new(|ns| tf_message(10, ns))),
+        ];
+        let rounds = 2000;
+        for (name, ty, make) in cases {
+            let topic = format!("/cost_{}", name.split(' ').next().unwrap().replace('/', ""));
+            let mut out = c.connect_out_bytes(&topic, ty, Options::with_capacity(2_000_000)).unwrap();
+            let _input = c.connect_in_bytes(&topic, ty, Options::default()).unwrap();
+            for (how, behind) in [("as they are", 0i64), ("moved", 1_500_000_000)] {
+                let gid = [behind as u8 ^ 3; 16];
+                let bytes = make(c.now().nanoseconds() - behind);
+                // Warm: its clock known, its type read
+                for _ in 0..20 {
+                    out.set_from_outside(&bytes, gid, c.now().nanoseconds() - behind).unwrap();
+                }
+                let start = Instant::now();
+                for _ in 0..rounds {
+                    out.set(&bytes).unwrap();
+                }
+                let plain = start.elapsed() / rounds;
+                let start = Instant::now();
+                for _ in 0..rounds {
+                    out.set_from_outside(&bytes, gid, c.now().nanoseconds() - behind).unwrap();
+                }
+                let outside = start.elapsed() / rounds;
+                println!("{name:14} {how:12} set {plain:>10.1?}  set_from_outside {outside:>10.1?}");
+            }
+        }
+    }
 
     // A look outside real time reads a writer that joined before it (D-170): also when the
     // discoverer's round for it ends between the look's take and its check of the round.

@@ -5364,6 +5364,33 @@ What the CLI does with the clock is available to programs, so that a tool or an 
 - Being a time source (`ClockDriver`, `Lockstep`) stays a Rust API until a concrete need justifies its cost in the C interface.
 
 **Status.** Implemented. `Lockstep` in C: postponed.
+
+### 10.13 A robot keeps its own clock, whatever it says (D-197)
+
+D-27 and D-28 already promise that a machine's system clock may say anything, 1970 included: CROM corrects the stamps of each outside clock and gives the domain one time without touching any system clock. The first deployment to a Unitree Go2 (2026-12-31) showed four places that did not keep that promise, so the clock of the robot had to be set by hand before every deployment (`date -s`). None of them is a new idea: each one applies D-27 and D-28 where they were not applied.
+
+- **TLS does not depend on the date.** Certificates of `crom security` were valid from the moment they were made (`openssl -days 3650`): a machine whose clock is behind that moment (a Jetson boots in 1970) rejects them, and the link fails with `CertificateExpired`. The authority is CROM's own, and a certificate is revoked by removing it, not by its dates: certificates are made valid from 1970-01-01 to far ahead, and a machine with any clock accepts them.
+- **Zenoh's own stamps.** The configurations that `crom security` writes enable Zenoh timestamping, as rmw_zenoh's do; the router compares each stamp with its own clock, and one more than 500 ms ahead is "rejected" (re-stamped: `drop_future_timestamp` is false, nothing is lost). It only logs, but it logs every message of a machine whose clock is ahead. CROM does not use Zenoh's stamps (D-28 uses the send time of its attachment): its configurations say so where it is allowed, and `crom doctor` does not take the log for a fault. The router crashes seen next to those logs (`rmw_zenohd`, segmentation fault) are reproduced apart and reported upstream.
+- **Every way into CROM corrects stamps, not only the gateway.** `crom_dds_bridge` writes what it takes from DDS straight into the domain, and corrected nothing: the transforms of the Go2's board came 86 minutes off, and its driver was patched to stamp them with the Jetson's clock. The bridge uses the same estimator and the same moving of header stamps as the gateway (one implementation, in the core: `timeline`), one offset per outside clock.
+- **An observer never steers a robot's time.** D-27 picks as reference the marked machine, else one synchronised by its system, else the first by name. A laptop with NTP that opens `crom shell` or Crom Manager on a robot's domain became the reference, and the robot, which no system synchronises, started following it, with a new epoch and `time_reset()` in every component when they were more than 1 s apart; every time the laptop came or went, again. Now: a deployed system's machines are the reference among themselves (the machine of `time_reference: true`, else the leader's machine); a machine that is not in the system (a tool, Crom Manager, `crom shell`) follows the robot's time to show it, and is never followed. Only `cromd --time-reference` on that machine, said on purpose, changes it.
+
+**Why.** A robot without a battery-backed clock is the normal case (D-27), and an operator looking at a running robot must not change what it does: resetting the time of every component because a laptop joined is the opposite of rock solid. Setting clocks by hand (`date -s`, chrony) is what D-27 rejected; it also brings its own failures (a deployment with a clock one second off).
+
+**Rejected.** `clock: from_deployer` (deploy sets the robot's system clock before starting): it needs root on the robot, touches everything else on it, and contradicts D-27. Requiring NTP on robots.
+
+**Rules.**
+- No part of CROM needs the system clock of a machine to be right: not its links, not its stamps, not its decisions.
+- Every way into the domain corrects outside stamps with the one estimator of D-28.
+- Who joins a domain to look does not change its time.
+- Moving stamps costs what D-28 costs, wherever it is done: header places found once per type (no decoding), stamps written in the copy that is made anyway, one held offset per clock; its cost in `crom_dds_bridge` is measured before and after.
+
+**As built.**
+- *Certificates:* `crom security` signs with `openssl ca -startdate 700101000000Z` (`openssl req -x509` and `x509 -req` take a start date only from OpenSSL 3.4; a Jetson has 1.1, Ubuntu 24.04 3.0), with a database of its own for each call. An authority made before is signed again with its own key and name when it is next used (`enable`, `deploy`): what it signed stays valid; a member certificate not valid from 1970 is issued again.
+- *Observers:* a daemon started on demand (`cromd --autostarted`) says `obs` in its token, where the others say `ref` or `-`; the reference is the one told, else a non-observer, else one the system synchronizes, else the first name. A daemon from before D-197 does not read `obs`, and so never follows an observer.
+- *Every way in:* the estimator of D-28 (`crom_core::timeline`) and where the headers of a type are (`crom_core::headers`, D-131) moved from `cromd` to the core. `BytesOut::set_from_outside` (C `crom_out_set_outside`, ABI 1.15; C++ `GenericOut::set_from_outside`) copies what a publisher outside sent into shared memory and moves the stamps in that copy, with one estimate of the clocks per process; `crom_dds_bridge` writes with it, its publisher's GUID and `source_timestamp` from DDS. Measured (Release, `cost_of_moving_stamps`): a header 125 → 340 ns, a 1.7 MB cloud within the noise of its copy (~50 µs), `/tf` of 10 transforms 115 → 890 ns (the walk to its first header).
+
+**Status.** Implemented: certificates from 1970, observers never followed, the DDS bridge through the core. Tested: `common_time` (an observer never steers a system's machine), `security` (a machine whose clock says 1970 takes the certificates; an older authority signed again), `io` (what comes from outside with a clock 1.5 s behind is moved), and on one PC two daemons, a "robot" not synchronized and an observer 1.2 s ahead that comes and goes every 60 s: the robot never follows it and its components see no change of epoch. To do: Zenoh stamps in the configurations and `doctor`; report the router crash; a test of the bridge with a DDS publisher on another clock (on one machine DDS stamps with the system's).
+
 ## 11. Declaring and verifying a system
 
 CROM verifies a system before it runs. To do that it needs to know, without executing any
@@ -16752,3 +16779,4 @@ When you add a decision, add its row.
 | D-193 | 19.21 The daemon carries messages in real time | 8.3, 19.20, 20.5, D-118, D-168, D-134 |
 | D-194 | 7.15 One package for the types of the ROS 2 interfaces | 7.5, 17.2, D-63, D-136 |
 | D-195 | 19.22 What a writer killed as it closes leaves is taken away | 5.11, D-113, SR-17 |
+| D-197 | 10.13 A robot keeps its own clock, whatever it says | 10.9, 10.10, D-27, D-28, D-117, D-149 |

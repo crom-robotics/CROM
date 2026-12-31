@@ -58,7 +58,6 @@ mod services;
 mod sim_clock;
 mod slot;
 mod supervise;
-pub mod timeline;
 mod type_description;
 mod wire_check;
 

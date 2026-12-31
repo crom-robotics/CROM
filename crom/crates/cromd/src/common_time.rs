@@ -196,16 +196,24 @@ pub struct Peer {
     pub host: String,
     /// It was told to be the reference.
     pub reference: bool,
+    /// Started on demand to look (a tool, Crom Manager): never the reference of a system's
+    /// machine unless it was told to be (D-197).
+    pub observer: bool,
     /// The system keeps its clock synchronized.
     pub synchronized: bool,
 }
 
 impl Peer {
-    /// The last words of its token: `ref|-`, `sync|nosync`, and the host.
+    /// The last words of its token: `ref|-|obs`, `sync|nosync`, and the host. An observer
+    /// says `obs`, which a daemon from before D-197 does not read: it is never followed by one.
     pub fn token_tail(&self) -> String {
         format!(
             "{}/{}/{}",
-            if self.reference { "ref" } else { "-" },
+            match (self.reference, self.observer) {
+                (true, _) => "ref",
+                (false, true) => "obs",
+                (false, false) => "-",
+            },
             if self.synchronized { "sync" } else { "nosync" },
             self.host
         )
@@ -214,9 +222,10 @@ impl Peer {
     /// The peer of `zid` with what follows it in its token.
     pub fn parse(zid: &str, tail: &str) -> Option<Peer> {
         let mut parts = tail.splitn(3, '/');
-        let reference = match parts.next()? {
-            "ref" => true,
-            "-" => false,
+        let (reference, observer) = match parts.next()? {
+            "ref" => (true, false),
+            "-" => (false, false),
+            "obs" => (false, true),
             _ => return None,
         };
         let synchronized = match parts.next()? {
@@ -225,14 +234,16 @@ impl Peer {
             _ => return None,
         };
         let host = parts.next()?.to_string();
-        Some(Peer { zid: zid.to_string(), host, reference, synchronized })
+        Some(Peer { zid: zid.to_string(), host, reference, observer, synchronized })
     }
 }
 
-/// The reference among the daemons there are (this one included).
+/// The reference among the daemons there are (this one included): the one told to be, else
+/// a system's machine before an observer, else one the system keeps synchronized, else the
+/// first by name.
 pub fn reference(peers: &[Peer]) -> Option<&Peer> {
     peers.iter().min_by(|a, b| {
-        let rank = |p: &Peer| (!p.reference, !p.synchronized);
+        let rank = |p: &Peer| (!p.reference, p.observer, !p.synchronized);
         rank(a).cmp(&rank(b)).then_with(|| a.host.cmp(&b.host)).then_with(|| a.zid.cmp(&b.zid))
     })
 }

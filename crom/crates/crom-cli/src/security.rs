@@ -27,8 +27,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Years the authority and the certificates are valid.
-const DAYS: &str = "3650";
+/// Days the authority and the certificates are valid from now.
+const DAYS: i64 = 3650;
+/// When they start to be valid: 1970, so that a machine whose clock is not set (it boots in
+/// 1970) takes them (D-197). An authority of its own is not trusted for its dates: a member
+/// leaves by removing it.
+const VALID_FROM: &str = "700101000000Z";
 /// How long one openssl call may take.
 const OPENSSL_LIMIT: Duration = Duration::from_secs(60);
 
@@ -336,7 +340,13 @@ esac
 pub fn ensure_authority(files: &Files) -> Result<bool, String> {
     let (cert, key) = (files.authority(), files.authority_key());
     match (cert.exists(), key.exists()) {
-        (true, true) => return Ok(false),
+        (true, true) if valid_from_1970(&cert) => return Ok(false),
+        // Made before D-197: signed again with its own key and name, so that what it signed
+        // stays valid and machines with any clock take it.
+        (true, true) => {
+            renew_authority(files)?;
+            return Ok(false);
+        }
         (false, false) => {}
         (true, false) => {
             return Err(format!(
@@ -359,7 +369,7 @@ pub fn ensure_authority(files: &Files) -> Result<bool, String> {
         &files.dir,
         &[
             "req",
-            "-x509",
+            "-new",
             "-newkey",
             "ec",
             "-pkeyopt",
@@ -368,17 +378,13 @@ pub fn ensure_authority(files: &Files) -> Result<bool, String> {
             "-keyout",
             "ca.key.new",
             "-out",
-            "ca.pem.new",
-            "-days",
-            DAYS,
+            "ca.csr.new",
             "-subj",
             &subject,
-            "-addext",
-            "basicConstraints=critical,CA:TRUE",
-            "-addext",
-            "keyUsage=critical,keyCertSign,cRLSign",
         ],
-    );
+    )
+    .and_then(|()| issue(&files.dir, "ca.csr.new", "ca.pem.new", AUTHORITY_EXTENSIONS, Signer::Itself("ca.key.new")));
+    let _ = std::fs::remove_file(files.dir.join("ca.csr.new"));
     let new = |n: &str| files.dir.join(format!("{n}.new"));
     if let Err(e) = made {
         let _ = std::fs::remove_file(new("ca.key"));
@@ -463,6 +469,7 @@ fn ensure_certificate(files: &Files, cert: &Path, key: &Path, name: &str) -> Res
         && key.exists()
         && openssl(&files.dir, &["verify", "-CAfile", &pem(&files.authority()), &pem(cert)]).is_ok()
         && common_name(cert).as_deref() == Some(name)
+        && valid_from_1970(cert)
     {
         return Ok(false);
     }
@@ -497,27 +504,7 @@ fn ensure_certificate(files: &Files, cert: &Path, key: &Path, name: &str) -> Res
         ],
     )
     .and_then(|()| {
-        openssl(
-            &files.dir,
-            &[
-                "x509",
-                "-req",
-                "-in",
-                &pem(&tmp_csr),
-                "-CA",
-                "ca.pem",
-                "-CAkey",
-                "ca.key",
-                "-set_serial",
-                &serial(),
-                "-out",
-                &pem(&tmp_pem),
-                "-days",
-                DAYS,
-                "-extfile",
-                &pem(&tmp_ext),
-            ],
-        )
+        issue(&files.dir, &pem(&tmp_csr), &pem(&tmp_pem), &std::fs::read_to_string(&tmp_ext).unwrap_or_default(), Signer::Authority)
     });
     let _ = std::fs::remove_file(&tmp_ext);
     let _ = std::fs::remove_file(&tmp_csr);
@@ -534,9 +521,100 @@ fn ensure_certificate(files: &Files, cert: &Path, key: &Path, name: &str) -> Res
 }
 
 // A serial number nobody else used: time and process, in hex.
+// Hex digits, an even number of them, as the serial file of `openssl ca` takes it.
 fn serial() -> String {
     let nanos = crom_shm::system_now_ns();
-    format!("0x{:x}{:04x}", nanos, std::process::id() & 0xffff)
+    let hex = format!("{:x}{:04x}", nanos, std::process::id() & 0xffff);
+    if hex.len() % 2 == 1 { format!("0{hex}") } else { hex }
+}
+
+/// What an authority's certificate says it may do.
+const AUTHORITY_EXTENSIONS: &str = "basicConstraints=critical,CA:TRUE\n\
+                                    keyUsage=critical,keyCertSign,cRLSign\n\
+                                    subjectKeyIdentifier=hash\n";
+
+/// Who signs a certificate.
+enum Signer<'a> {
+    /// The authority (`ca.pem`, `ca.key` in the directory).
+    Authority,
+    /// The request's own key: an authority's certificate.
+    Itself(&'a str),
+}
+
+/// The end of the validity: `DAYS` from now, as openssl takes it (UTCTime until 2049).
+fn valid_until() -> String {
+    let c = crom_core::time::civil(crom_shm::system_now_ns() + DAYS * 86_400 * 1_000_000_000);
+    let date = format!("{:02}{:02}{:02}{:02}{:02}Z", c.month, c.day, c.hour, c.minute, c.second);
+    if c.year < 2050 { format!("{:02}{date}", c.year % 100) } else { format!("{:04}{date}", c.year) }
+}
+
+/// Issues `csr` as `out` with `extensions`, valid from 1970: `openssl ca`, which takes a
+/// start date in every version (1.1 of a Jetson, 3.0 of Ubuntu 24.04), with a database of its
+/// own that lives only for this call.
+fn issue(dir: &Path, csr: &str, out: &str, extensions: &str, signer: Signer) -> Result<(), String> {
+    let work = dir.join(format!(".sign-{}-{}", std::process::id(), crom_shm::system_now_ns()));
+    std::fs::create_dir(&work).map_err(|e| format!("cannot make {}: {e}", work.display()))?;
+    let result = (|| {
+        let file = |name: &str, text: &str| {
+            let path = work.join(name);
+            std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            Ok::<String, String>(path.to_string_lossy().into_owned())
+        };
+        file("index.txt", "")?;
+        file("serial", &format!("{}\n", serial()))?;
+        let config = file(
+            "ca.cnf",
+            &format!(
+                "[ca]\ndefault_ca = crom\n[crom]\ndatabase = {db}/index.txt\nnew_certs_dir = {db}\n\
+                 serial = {db}/serial\ndefault_md = sha256\npolicy = any\nunique_subject = no\n\
+                 email_in_dn = no\ncopy_extensions = none\n[any]\ncommonName = supplied\n",
+                db = work.display()
+            ),
+        )?;
+        let ext = file("ext.cnf", extensions)?;
+        let end = valid_until();
+        let mut args = vec![
+            "ca", "-batch", "-notext", "-config", &config, "-in", csr, "-out", out, "-startdate", VALID_FROM,
+            "-enddate", &end, "-extfile", &ext,
+        ];
+        match signer {
+            Signer::Authority => args.extend(["-cert", "ca.pem", "-keyfile", "ca.key"]),
+            Signer::Itself(key) => args.extend(["-selfsign", "-keyfile", key]),
+        }
+        openssl(dir, &args)
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+/// Whether `cert` is valid from 1970 (D-197): one made before is made again.
+fn valid_from_1970(cert: &Path) -> bool {
+    Command::new("openssl")
+        .args(["x509", "-noout", "-startdate", "-in"])
+        .arg(cert)
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .is_some_and(|t| t.trim().ends_with("1970 GMT"))
+}
+
+/// Signs the authority again with its own key and name, valid from 1970: what it signed
+/// stays valid (same key, same name).
+fn renew_authority(files: &Files) -> Result<(), String> {
+    let name = common_name(&files.authority())
+        .ok_or_else(|| format!("cannot read the name of {}", files.authority().display()))?;
+    let subject = format!("/CN={name}");
+    let key = files.authority_key().to_string_lossy().into_owned();
+    let made = openssl(&files.dir, &["req", "-new", "-key", &key, "-out", "ca.csr.new", "-subj", &subject])
+        .and_then(|()| issue(&files.dir, "ca.csr.new", "ca.pem.new", AUTHORITY_EXTENSIONS, Signer::Itself(&key)));
+    let _ = std::fs::remove_file(files.dir.join("ca.csr.new"));
+    if let Err(e) = made {
+        let _ = std::fs::remove_file(files.dir.join("ca.pem.new"));
+        return Err(e);
+    }
+    let cert = files.authority();
+    std::fs::rename(files.dir.join("ca.pem.new"), &cert).map_err(|e| format!("cannot write {}: {e}", cert.display()))
 }
 
 /// The installed default configuration of `rmw_zenoh` of a side (`SESSION` or `ROUTER`).

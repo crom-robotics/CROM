@@ -74,7 +74,8 @@ impl Common {
         let (domain, base) = (config.domain.id(), config.domain.shm_dir().to_path_buf());
         let (reference, pretend_ns) = (config.time_reference, config.pretend_clock_offset_ns);
         let synchronized = crom_shm::system_clock_synchronized() == Some(true) && pretend_ns == 0;
-        let me = Peer { zid: zid.to_string(), host: host.to_string(), reference, synchronized };
+        let observer = config.observer;
+        let me = Peer { zid: zid.to_string(), host: host.to_string(), reference, observer, synchronized };
         let peers: Arc<Mutex<BTreeMap<String, Peer>>> = Arc::new(Mutex::new(BTreeMap::new()));
         let prefix = format!("{}/", key_of(domain));
         let (known, own) = (peers.clone(), zid.to_string());

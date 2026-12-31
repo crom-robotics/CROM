@@ -832,7 +832,9 @@ count the times time was set back. `Daemon:` says what the daemon does with it.
 
 When there are other machines, `Common:` says whom this one follows, how far apart they
 are, how sure that is and how the clocks drift (or that the system keeps them
-synchronized, or that this machine is the reference). `Clocks outside:` lists the clocks of
+synchronized, or that this machine is the reference). A daemon started on demand by a tool
+(`crom shell`, Crom Manager, a program on a laptop) follows the machines of a system and is
+never followed by them: looking at a robot does not change its time (D-197). `Clocks outside:` lists the clocks of
 the ROS 2 nodes it hears from, each with how far it is, its topics, and whether the stamps
 of their headers are moved to this machine's:
 
@@ -923,7 +925,10 @@ with `openssl`, a certificate authority of the user and a certificate for this m
 (kept if they are there), and writes the configurations of the router and of the sessions:
 the ones `rmw_zenoh` installed, with `tls/` endpoints and the certificates. Every member
 trusts the authority, not a host name, so the same files work whatever address a machine
-is reached at. Its key (`ca.key`) lets new members in: keep it private.
+is reached at. Its key (`ca.key`) lets new members in: keep it private. The certificates are
+valid from 1970, so that a machine whose clock is not set (a robot computer that boots in
+1970) takes them; an authority made before that is signed again with its own key and name
+the next time it is used, and what it signed stays valid (D-197).
 
 As the name is not checked, every Zenoh session warns `Skipping name verification of TLS
 server` when it connects. It is expected: to get in, a machine needs a certificate of your

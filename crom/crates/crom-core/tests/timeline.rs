@@ -15,7 +15,7 @@
 //! The clocks of the publishers outside (D-28): how far each is, and when the stamps of
 //! their headers are moved.
 
-use cromd::timeline::{
+use crom_core::timeline::{
     how_far, shift_stamps, stamp_at, Change, Clocks, HOLD_NS, MOVE_ABOVE_NS, SAME_CLOCK_RUN, STOP_BELOW_NS,
     WINDOW_SECONDS,
 };

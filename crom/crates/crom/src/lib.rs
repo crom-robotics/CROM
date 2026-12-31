@@ -82,6 +82,7 @@ mod guarded;
 mod io;
 mod lifecycle;
 mod lifetime;
+mod outside;
 mod log;
 mod mailbox;
 pub mod msg;
