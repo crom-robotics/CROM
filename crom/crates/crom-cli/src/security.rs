@@ -504,7 +504,13 @@ fn ensure_certificate(files: &Files, cert: &Path, key: &Path, name: &str) -> Res
         ],
     )
     .and_then(|()| {
-        issue(&files.dir, &pem(&tmp_csr), &pem(&tmp_pem), &std::fs::read_to_string(&tmp_ext).unwrap_or_default(), Signer::Authority)
+        issue(
+            &files.dir,
+            &pem(&tmp_csr),
+            &pem(&tmp_pem),
+            &std::fs::read_to_string(&tmp_ext).unwrap_or_default(),
+            Signer::Authority,
+        )
     });
     let _ = std::fs::remove_file(&tmp_ext);
     let _ = std::fs::remove_file(&tmp_csr);
@@ -525,7 +531,11 @@ fn ensure_certificate(files: &Files, cert: &Path, key: &Path, name: &str) -> Res
 fn serial() -> String {
     let nanos = crom_shm::system_now_ns();
     let hex = format!("{:x}{:04x}", nanos, std::process::id() & 0xffff);
-    if hex.len() % 2 == 1 { format!("0{hex}") } else { hex }
+    if hex.len() % 2 == 1 {
+        format!("0{hex}")
+    } else {
+        hex
+    }
 }
 
 /// What an authority's certificate says it may do.
@@ -545,7 +555,11 @@ enum Signer<'a> {
 fn valid_until() -> String {
     let c = crom_core::time::civil(crom_shm::system_now_ns() + DAYS * 86_400 * 1_000_000_000);
     let date = format!("{:02}{:02}{:02}{:02}{:02}Z", c.month, c.day, c.hour, c.minute, c.second);
-    if c.year < 2050 { format!("{:02}{date}", c.year % 100) } else { format!("{:04}{date}", c.year) }
+    if c.year < 2050 {
+        format!("{:02}{date}", c.year % 100)
+    } else {
+        format!("{:04}{date}", c.year)
+    }
 }
 
 /// Issues `csr` as `out` with `extensions`, valid from 1970: `openssl ca`, which takes a
@@ -574,8 +588,21 @@ fn issue(dir: &Path, csr: &str, out: &str, extensions: &str, signer: Signer) -> 
         let ext = file("ext.cnf", extensions)?;
         let end = valid_until();
         let mut args = vec![
-            "ca", "-batch", "-notext", "-config", &config, "-in", csr, "-out", out, "-startdate", VALID_FROM,
-            "-enddate", &end, "-extfile", &ext,
+            "ca",
+            "-batch",
+            "-notext",
+            "-config",
+            &config,
+            "-in",
+            csr,
+            "-out",
+            out,
+            "-startdate",
+            VALID_FROM,
+            "-enddate",
+            &end,
+            "-extfile",
+            &ext,
         ];
         match signer {
             Signer::Authority => args.extend(["-cert", "ca.pem", "-keyfile", "ca.key"]),

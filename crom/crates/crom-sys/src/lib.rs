@@ -2093,8 +2093,8 @@ pub unsafe extern "C" fn crom_out_set_with(
 
 /// Publishes a copy of `data`, which a publisher outside CROM (`gid`, 16 bytes) sent at
 /// `sent_ns` by the clock of its machine: the stamps of its headers are moved to the clock of
-/// the domain when that clock is off (ABI 1.15, D-197). What was learnt of the clocks outside
-/// goes to `said` (may be null), a line each, cut to `said_size` with its NUL.
+/// the domain when that clock is off (ABI 1.15, D-197). `said` (may be null) gets what was
+/// learnt of the clocks outside, a line each, to free with crom_string_free (null if nothing).
 #[no_mangle]
 pub unsafe extern "C" fn crom_out_set_outside(
     output: *mut crom_out_t,
@@ -2103,27 +2103,30 @@ pub unsafe extern "C" fn crom_out_set_outside(
     gid: *const u8,
     sent_ns: i64,
     seq: *mut u64,
-    said: *mut c_char,
-    said_size: usize,
+    said: *mut *mut c_char,
 ) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library, `len` readable bytes,
-        // 16 readable bytes of `gid`, a writable `seq` if not null and `said_size` writable bytes
-        // of `said` if not null.
-        let (output, data, gid, seq) =
-            unsafe { (handle(output, "output")?, bytes(data, len, "data")?, bytes(gid, 16, "gid")?, Out::new(seq)) };
+        // 16 readable bytes of `gid`, and writable `seq` and `said` if not null.
+        let (output, data, gid, seq, said) = unsafe {
+            (
+                handle(output, "output")?,
+                bytes(data, len, "data")?,
+                bytes(gid, 16, "gid")?,
+                Out::new(seq),
+                Out::new(said),
+            )
+        };
         let gid: [u8; 16] = gid.try_into().map_err(|_| argument("gid is not 16 bytes"))?;
         let (value, changes) = output.inner.set_from_outside(data, gid, sent_ns)?;
         put_maybe(seq, value);
-        if !said.is_null() && said_size > 0 {
-            let text: String = changes.iter().map(|c| c.text() + "\n").collect();
-            let n = text.len().min(said_size - 1);
-            // SAFETY: `said` has `said_size` writable bytes (the contract), and `n < said_size`.
-            unsafe {
-                std::ptr::copy_nonoverlapping(text.as_ptr(), said.cast::<u8>(), n);
-                *said.add(n) = 0;
-            }
-        }
+        let text: String = changes.iter().map(|c| c.text() + "\n").collect();
+        let text = if text.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            CString::new(text).map_err(|_| argument("a clock outside said a NUL"))?.into_raw()
+        };
+        put_maybe(said, text);
         Ok(())
     })
 }

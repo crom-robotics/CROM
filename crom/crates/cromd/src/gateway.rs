@@ -18,15 +18,15 @@ use crate::common::Common;
 use crate::numbering::{Gaps, Numbering};
 use crate::services::{Context, Services, SlotReader, Step};
 use crate::slot::GatewaySlot;
-use crom_core::headers::TypeHeaders;
-use crom_core::timeline::{self, Change, Clocks};
 use crom::blackbox::Kind;
 use crom::shape::Class;
 use crom::DomainTable as _;
 use crom_core::domain::Domain;
 use crom_core::endpoint::{lineage, scan, Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
+use crom_core::headers::TypeHeaders;
 use crom_core::names::node_fqn;
+use crom_core::timeline::{self, Change, Clocks};
 use crom_idl::sha256;
 use crom_shm::integrity::Verdict;
 use crom_zenoh::protocol::{

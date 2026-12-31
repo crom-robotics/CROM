@@ -73,7 +73,9 @@ for mode in "${modes[@]}"; do
   work="$target/c"
   rm -rf "$work" && mkdir -p "$work"
   ln -sf "$out/libcrom_c.so" "$work/libcrom_c.so.0"
-  link=(-L"$out" -lcrom_c -Wl,-rpath,"$work" -fno-omit-frame-pointer -g)
+  # RPATH, not RUNPATH: a LD_LIBRARY_PATH of the shell (a sourced workspace) must not put the
+  # uninstrumented libcrom_c of install/ under the tests, which shows races that are not there
+  link=(-L"$out" -lcrom_c -Wl,--disable-new-dtags -Wl,-rpath,"$work" -fno-omit-frame-pointer -g)
   shm="/dev/shm/crom-sanitizers-$mode-$$"
   trap 'rm -rf "$shm"' EXIT
 

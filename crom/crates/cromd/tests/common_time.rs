@@ -231,7 +231,8 @@ fn who_the_reference_is() {
 
 #[test]
 fn tokens_and_answers_go_and_come() {
-    let p = Peer { zid: "abc".into(), host: "my robot/2".into(), reference: true, observer: false, synchronized: false };
+    let p =
+        Peer { zid: "abc".into(), host: "my robot/2".into(), reference: true, observer: false, synchronized: false };
     assert_eq!(p.token_tail(), "ref/nosync/my robot/2");
     assert_eq!(Peer::parse("abc", &p.token_tail()), Some(p));
     assert!(Peer::parse("x", "-/sync/h").unwrap().synchronized);

@@ -752,10 +752,10 @@ crom_status_t crom_out_set_with(crom_out_t * output, crom_fill_fn fill, void * u
  * `sent_ns` by the clock of its machine: the stamps of its headers are moved to the clock of
  * the domain when that clock is off, as the gateway of cromd does (ABI 1.15, D-197). `seq`
  * (may be null) gets its sequence number; `said` (may be null) what was learnt of the clocks
- * outside, a line each, cut to `said_size` bytes with its NUL. */
+ * outside, a line each, to free with crom_string_free() (null if nothing). */
 crom_status_t crom_out_set_outside(
   crom_out_t * output, const uint8_t * data, size_t len, const uint8_t * gid, int64_t sent_ns,
-  uint64_t * seq, char * said, size_t said_size);
+  uint64_t * seq, char ** said);
 
 /** Moves the output to another topic name. */
 crom_status_t crom_out_remap(crom_out_t * output, const char * topic);

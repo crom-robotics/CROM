@@ -3314,7 +3314,8 @@ impl BytesOut {
         }
         let clocks = crate::outside::clocks();
         let arrival = self.raw.clock.now().nanoseconds();
-        let (_, mut said) = clocks.lock().unwrap_or_else(|e| e.into_inner()).observe(gid, self.raw.topic(), sent_ns, arrival);
+        let (_, mut said) =
+            clocks.lock().unwrap_or_else(|e| e.into_inner()).observe(gid, self.raw.topic(), sent_ns, arrival);
         let ros_type = &self.raw.record.ros_type;
         let headers = self
             .headers
@@ -3444,13 +3445,19 @@ mod tests {
     fn cost_of_moving_stamps() {
         let t = TestDomain::new();
         let mut c = Component::builder("cost").domain(t.domain()).build().unwrap();
-        let cases: [(&str, &str, Box<dyn Fn(i64) -> Vec<u8>>); 3] = [
+        // A name, its type, and how a message of it is made at a stamp
+        type Case = (&'static str, &'static str, Box<dyn Fn(i64) -> Vec<u8>>);
+        let cases: [Case; 3] = [
             ("header", "std_msgs/msg/Header", Box::new(header)),
-            ("cloud 1.7 MB", "std_msgs/msg/Header", Box::new(|ns| {
-                let mut b = header(ns);
-                b.resize(1_700_000, 0);
-                b
-            })),
+            (
+                "cloud 1.7 MB",
+                "std_msgs/msg/Header",
+                Box::new(|ns| {
+                    let mut b = header(ns);
+                    b.resize(1_700_000, 0);
+                    b
+                }),
+            ),
             ("/tf of 10", "tf2_msgs/msg/TFMessage", Box::new(|ns| tf_message(10, ns))),
         ];
         let rounds = 2000;

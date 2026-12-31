@@ -649,16 +649,53 @@ fn a_machine_whose_clock_says_1970_takes_the_certificates() {
         assert!(o.status.success(), "{}", text(&o));
     };
     ossl(&[
-        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "ca.key",
-        "-out", "ca.pem", "-days", "3650", "-subj", "/CN=CROM authority of before",
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.pem",
+        "-days",
+        "3650",
+        "-subj",
+        "/CN=CROM authority of before",
     ]);
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim().to_string();
     ossl(&[
-        "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "old.key", "-out",
-        "old.csr", "-subj", &format!("/CN={host}"),
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-keyout",
+        "old.key",
+        "-out",
+        "old.csr",
+        "-subj",
+        &format!("/CN={host}"),
     ]);
-    ossl(&["x509", "-req", "-in", "old.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-set_serial", "7", "-out",
-        "old.pem", "-days", "3650"]);
+    ossl(&[
+        "x509",
+        "-req",
+        "-in",
+        "old.csr",
+        "-CA",
+        "ca.pem",
+        "-CAkey",
+        "ca.key",
+        "-set_serial",
+        "7",
+        "-out",
+        "old.pem",
+        "-days",
+        "3650",
+    ]);
     let (ca, old) = (d.file("ca.pem"), d.file("old.pem"));
     let key_before = x509(&ca, "-pubkey");
     let day_one = 86_400;

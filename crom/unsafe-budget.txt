@@ -48,13 +48,14 @@
 # raised 2026-12-25: gaps-bindings: crom_turns_start, crom_turns_join, crom_turns_watch, crom_bridge_watch (fmrico OK 2026-12-25, 1.0 plan)
 # raised 2026-12-25: gaps-bindings: waits off the caller's threads, crom_waits_create, crom_wait_start, crom_wait_take, crom_waits_running, crom_waits_destroy and the calls of each wait kind (fmrico OK 2026-12-25, 1.0 plan)
 # raised 2026-12-28: crom-sys 695 -> 697: D-180, crom_component_in_quiet, work waited for in quiet whose context is the caller's (fmrico OK 2026-12-28, D-180)
+# raised 2026-12-31: D-197: crom_out_set_outside, what a publisher outside sent with the clock of another machine, the function and one read of its pointers (crom-sys 697 -> 699), approved by fmrico on 2026-12-31
 crom 0
 crom-cli 0
 crom-core 0
+cromd 0
 crom-formats 0
 crom-idl 0
 crom-shm 70
 crom-stress 0
-crom-sys 697
+crom-sys 699
 crom-zenoh 54
-cromd 0

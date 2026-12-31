@@ -25,7 +25,7 @@ import { CromError, Status } from '@crom/types';
  * library of the same major version and this minor or a later one. */
 export const ABI_MAJOR = 1;
 /** Minor version of the C ABI expected by this binding. */
-export const ABI_MINOR = 14;
+export const ABI_MINOR = 15;
 
 // koffi is built with this package, from its source, without the network (D-120).
 const koffi = require('koffi') as typeof import('koffi');

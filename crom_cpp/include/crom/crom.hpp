@@ -1363,10 +1363,11 @@ public:
   std::string set_from_outside(
     const std::uint8_t * data, std::size_t size, const std::uint8_t * gid, std::int64_t sent_ns)
   {
-    char said[1024] = {0};
-    detail::check(crom_out_set_outside(live_(), data, size, gid, sent_ns, nullptr, said,
-      sizeof(said)));
-    return said;
+    char * said = nullptr;
+    detail::check(crom_out_set_outside(live_(), data, size, gid, sent_ns, nullptr, &said));
+    std::string out = said ? said : "";
+    crom_string_free(said);
+    return out;
   }
 
 private:

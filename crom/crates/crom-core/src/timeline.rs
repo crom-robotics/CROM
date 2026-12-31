@@ -118,7 +118,11 @@ impl Change {
                 topics.join(", ")
             ),
             Change::Stopped(by, topics) => {
-                format!("a clock outside is {} now ({}): its stamps are left as they come", how_far(*by), topics.join(", "))
+                format!(
+                    "a clock outside is {} now ({}): its stamps are left as they come",
+                    how_far(*by),
+                    topics.join(", ")
+                )
             }
         }
     }
