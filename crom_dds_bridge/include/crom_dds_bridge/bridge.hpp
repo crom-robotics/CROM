@@ -158,6 +158,8 @@ private:
     // Missing from the last look at the graph: gone if it is missing from the next too
     // (the graph of DDS lags behind its messages).
     bool missing{false};
+    // The order of its last message among those of the topic.
+    std::uint64_t heard{0};
   };
 
   struct ToCrom
@@ -170,6 +172,7 @@ private:
     std::map<Gid, Writer> writers;
     std::uint64_t messages{0};
     std::uint64_t refused{0};
+    std::uint64_t heard{0};
   };
 
   struct ToDds
@@ -204,16 +207,31 @@ private:
       }
       found.emplace(info.endpoint_gid(), info.qos_profile());
     }
-    // Writers of publishers that are gone go with them: CROM readers see them leave.
-    for (auto it = link.writers.begin(); it != link.writers.end(); ) {
+    // Writers of publishers that are gone go with them: CROM readers see them leave. Some
+    // RMW (CycloneDDS) name the publisher of a message otherwise than the graph does: those
+    // writers are counted, not matched, and the ones silent longest go when they are more
+    // than the publishers left.
+    std::size_t matched = 0;
+    std::vector<std::map<Gid, Writer>::iterator> unmatched;
+    for (auto it = link.writers.begin(); it != link.writers.end(); ++it) {
       if (found.count(it->first)) {
         it->second.missing = false;
-        ++it;
-      } else if (!it->second.missing) {
-        it->second.missing = true;
-        ++it;
+        ++matched;
       } else {
-        it = link.writers.erase(it);
+        unmatched.push_back(it);
+      }
+    }
+    std::sort(unmatched.begin(), unmatched.end(),
+      [](const auto & a, const auto & b) {return a->second.heard > b->second.heard;});
+    const std::size_t room = found.size() - matched;
+    for (std::size_t i = 0; i < unmatched.size(); ++i) {
+      auto & writer = unmatched[i]->second;
+      if (i < room) {
+        writer.missing = false;
+      } else if (!writer.missing) {
+        writer.missing = true;
+      } else {
+        link.writers.erase(unmatched[i]);
       }
     }
     link.publishers = found;
@@ -270,21 +288,21 @@ private:
     auto it = link.writers.find(gid);
     if (it == link.writers.end()) {
       crom::Options options;
+      // The QoS of its publisher; that of the subscription when the graph names it otherwise.
       const auto qos = link.publishers.find(gid);
-      if (qos != link.publishers.end()) {
-        const auto profile = qos->second.get_rmw_qos_profile();
-        options.reliable = profile.reliability != RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT;
-        options.transient_local = profile.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
-        // Keep all (depth 0) is kept as the deepest history CROM keeps here.
-        const std::size_t depth = profile.depth == 0 ? 64 : std::min<std::size_t>(profile.depth,
-            64);
-        options.depth = static_cast<std::uint32_t>(depth);
-        // What a reader that drains the topic must not miss: the history of the publisher.
-        options.history = static_cast<std::uint32_t>(depth - 1);
-      }
+      const auto profile =
+        (qos != link.publishers.end() ? qos->second : link.qos).get_rmw_qos_profile();
+      options.reliable = profile.reliability != RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT;
+      options.transient_local = profile.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
+      // Keep all (depth 0) is kept as the deepest history CROM keeps here.
+      const std::size_t depth = profile.depth == 0 ? 64 : std::min<std::size_t>(profile.depth, 64);
+      options.depth = static_cast<std::uint32_t>(depth);
+      // What a reader that drains the topic must not miss: the history of the publisher.
+      options.history = static_cast<std::uint32_t>(depth - 1);
       it = link.writers.emplace(gid,
           Writer{component_.connect_out_generic(link.topic, link.type, options)}).first;
     }
+    it->second.heard = ++link.heard;
     const auto & raw = message.get_rcl_serialized_message();
     try {
       // Its stamps to this machine's clock when the publisher's machine has another (D-197)

@@ -171,6 +171,25 @@ TEST_F(Fixture, each_dds_publisher_is_a_crom_writer_of_its_own_and_goes_with_it)
   ASSERT_TRUE(until([&] {first->publish(ros_text("a")); return b.counts()[0].writers == 1;}));
 }
 
+// The writer of a publisher that stays is never made again (a new writer is a new source
+// for every reader): seen over several looks at the graph, with every DDS RMW.
+TEST_F(Fixture, a_publisher_that_stays_keeps_its_crom_writer)
+{
+  auto publisher = dds_->create_publisher<std_msgs::msg::String>("/steady", 10);
+  bridge({{"/steady", Direction::ToCrom}});
+  auto reader = component().connect_in_generic("/steady", "std_msgs/msg/String");
+  std::set<std::uint64_t> writers;
+  const auto end = std::chrono::steady_clock::now() + 4s;
+  until([&] {
+      publisher->publish(ros_text("a"));
+      reader.drain([&](const std::uint8_t *, std::size_t, const crom::SampleInfo & info) {
+        writers.insert(info.writer);
+      });
+      return std::chrono::steady_clock::now() > end;
+    });
+  EXPECT_EQ(writers.size(), 1u);
+}
+
 TEST_F(Fixture, transient_local_publishers_are_heard_by_those_who_come_later)
 {
   rclcpp::QoS latched(rclcpp::KeepLast(1));

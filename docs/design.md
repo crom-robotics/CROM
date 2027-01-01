@@ -7683,6 +7683,12 @@ an `rclcpp` node on a DDS middleware and a CROM component.
   graph.
 - Each DDS publisher becomes its own CROM writer, with its history and durability, so `/tf`
   and `/tf_static` cross without loss.
+- A writer stays while its publisher does. The graph is looked at once a second; a writer
+  whose publisher it does not name is kept while the topic has more publishers than writers
+  matched by name, the ones heard last first. Cyclone DDS gives a message a publisher id that
+  is not the one of its graph: the writer of a live publisher was remade every two seconds,
+  and a lidar cloud crossed with gaps (a Unitree Go2). The bridge is tested with Fast DDS and
+  with Cyclone DDS.
 - Towards DDS there is one publisher per topic, created once a DDS subscriber states the type;
   topics to send are named with `--to-dds`.
 - A topic goes in one direction only.

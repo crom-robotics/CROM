@@ -30,6 +30,16 @@ if(BUILD_TESTING)
   target_include_directories(test_bridge PRIVATE include)
   target_link_libraries(test_bridge crom::crom crom::std_msgs rclcpp::rclcpp rmw::rmw ${std_msgs_TARGETS})
 
+  # The same over CycloneDDS, which names the publisher of a message otherwise than its
+  # graph does; on this machine only.
+  find_package(rmw_cyclonedds_cpp QUIET)
+  if(rmw_cyclonedds_cpp_FOUND)
+    ament_add_gtest_test(test_bridge
+      TEST_NAME test_bridge_cyclonedds
+      TIMEOUT 120
+      ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  endif()
+
   # Over rmw_zenoh there is nothing to bridge: it says so and ends.
   add_test(NAME refuses_rmw_zenoh
     COMMAND ${CMAKE_COMMAND} -E env RMW_IMPLEMENTATION=rmw_zenoh_cpp CROM_AUTOSTART=0
