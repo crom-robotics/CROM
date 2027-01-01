@@ -46,11 +46,16 @@ fn a_program_goes_on_until_asked_and_says_why() {
     }
     assert_eq!(crom::why(), Some(Why::Signal(2)));
     assert_eq!(crom::why().unwrap().to_string(), "SIGINT (Ctrl-C)");
+    // The same signal again at once (a terminal and `ros2 run` both give it): one request.
+    assert!(std::process::Command::new("kill").args(["-INT", &pid]).status().unwrap().success());
+    assert!(std::process::Command::new("kill").args(["-INT", &pid]).status().unwrap().success());
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(crom::why(), Some(Why::Signal(2)));
     // A request after the signal does not hide it.
     crom::shutdown("later");
     assert_eq!(crom::why(), Some(Why::Signal(2)));
     crom::clear_shutdown();
-    crom::init(); // the handler went with the first signal: taken again
+    crom::init();
 
     // A rate wakes when a stop is asked, instead of finishing its period.
     let mut slow = Rate::new(0.2);
@@ -78,4 +83,38 @@ fn a_program_goes_on_until_asked_and_says_why() {
     assert_eq!(c.name(), "renamed");
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A signal given again later is not an echo: the program that did not stop ends as usual.
+#[test]
+fn a_signal_given_again_later_ends_the_program() {
+    use std::io::BufRead;
+    use std::os::unix::process::ExitStatusExt;
+    const CHILD: &str = "CROM_TEST_IGNORES_THE_STOP";
+    if std::env::var_os(CHILD).is_some() {
+        // The program: takes the signals and never looks at them.
+        crom::init();
+        println!("ready");
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_signal_given_again_later_ends_the_program", "--nocapture"])
+        .env(CHILD, "1")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(lines.any(|line| line.unwrap().contains("ready")));
+    let pid = child.id().to_string();
+    let signal = || assert!(std::process::Command::new("kill").args(["-INT", &pid]).status().unwrap().success());
+    // The request and its echo: it goes on (it is its own business to stop).
+    signal();
+    signal();
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(child.try_wait().unwrap().is_none(), "ended by the echo of the first signal");
+    // Given again: ended by the signal, as any program.
+    signal();
+    assert_eq!(child.wait().unwrap().signal(), Some(2));
 }

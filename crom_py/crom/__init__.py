@@ -3192,8 +3192,8 @@ class Why:
 def init(args=None):
     """Starts a program as in ROS 2 (D-129).
 
-    SIGINT and SIGTERM ask for an orderly stop (:func:`ok` turns false; a second signal ends
-    the process at once), the components take their settings from ``args`` (``sys.argv`` by
+    SIGINT and SIGTERM ask for an orderly stop (:func:`ok` turns false; a signal given again,
+    more than 0.5 s later, ends the process at once), the components take their settings from ``args`` (``sys.argv`` by
     default: ``--ros-args ...``), and a :class:`crom.Error` nobody catches is said in one
     line, ``program: what happened``, instead of a traceback. A ``try`` of the program
     still gets its errors first. May be called again.

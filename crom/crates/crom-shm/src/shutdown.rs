@@ -14,7 +14,7 @@
 
 //! Orderly shutdown: SIGINT and SIGTERM become a flag that loops look at.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -36,8 +36,28 @@ pub enum Cause {
     Requested(String),
 }
 
+// When the first signal came (monotonic, ns): 0 none.
+static FIRST_SIGNAL_NS: AtomicU64 = AtomicU64::new(0);
+// Signals this close to the first are the same request: a terminal gives Ctrl-C to the whole
+// group and `ros2 run` passes it on to its child again, and so does systemd stopping a unit.
+const SAME_REQUEST: Duration = Duration::from_millis(500);
+
 extern "C" fn on_signal(signal: libc::c_int) {
-    // Atomics and a futex wake (one system call, safe in a handler): nothing else.
+    // Atomics, the clock (vDSO), sigaction, kill and a futex wake: all safe in a handler.
+    let now = u64::try_from(crate::sys::monotonic().as_nanos()).unwrap_or(u64::MAX).max(1);
+    let first = match FIRST_SIGNAL_NS.compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst) {
+        Ok(_) => now,
+        Err(first) => first,
+    };
+    if u128::from(now.saturating_sub(first)) >= SAME_REQUEST.as_nanos() {
+        // Asked again: it ends as usual (the handler left as this one came), once this returns.
+        if let Ok(me) = libc::pid_t::try_from(std::process::id()) {
+            let _ = crate::sys::kill(me, signal);
+        }
+        return;
+    }
+    // Taken once by the system: taken again, for the echoes of this request.
+    let _ = crate::sys::on_signal_once(signal, on_signal);
     let _ = CAUSE.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
     REQUESTED.store(true, Ordering::SeqCst);
     BELL.fetch_add(1, Ordering::SeqCst);
@@ -65,9 +85,9 @@ pub fn wait(timeout: Duration) -> bool {
 
 /// Makes SIGINT and SIGTERM request a shutdown instead of killing the process.
 ///
-/// The first signal sets the flag read by [`requested`]; the handler then
-/// removes itself, so a second signal terminates the process as usual. May be
-/// called any number of times.
+/// The first signal sets the flag read by [`requested`]. Those that come within
+/// [`SAME_REQUEST`] of it are the same request, given twice (a terminal and `ros2 run`,
+/// systemd): a later one terminates the process as usual. May be called any number of times.
 pub fn install() -> std::io::Result<()> {
     // The handler only stores to an atomic: what is safe inside a signal handler.
     for signal in [libc::SIGINT, libc::SIGTERM] {
@@ -115,6 +135,7 @@ pub fn cause() -> Option<Cause> {
 pub fn clear() {
     REQUESTED.store(false, Ordering::SeqCst);
     CAUSE.store(0, Ordering::SeqCst);
+    FIRST_SIGNAL_NS.store(0, Ordering::SeqCst);
     REASON.lock().unwrap_or_else(PoisonError::into_inner).clear();
 }
 

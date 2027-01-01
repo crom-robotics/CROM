@@ -369,8 +369,8 @@ const auto report = component.run(
   code 70 instead, for whoever supervises it to start it again (`crom deploy` units
   restart it).
 - **An orderly end.** The run ends when the step calls `cycle.stop()`, after
-  `.max_cycles(n)`, on SIGINT or SIGTERM (the cycle in progress finishes first; a second
-  signal terminates the process; `.handle_signals(false)` leaves them alone), or when the
+  `.max_cycles(n)`, on SIGINT or SIGTERM (the cycle in progress finishes first; a signal
+  given again, more than 0.5 s later, terminates the process; `.handle_signals(false)` leaves them alone), or when the
   step throws: the exception leaves `run()`.
 
 - **Real time.** `.realtime(crom::Realtime::Required)` (or `IfPermitted`) runs the cycles

@@ -346,8 +346,8 @@ would round to zero is `Error::Argument` naming `what`.
   thread would inherit it.
 - **An orderly end.** The run ends when the step calls `ctx.stop()`, after
   `Schedule::max_cycles(n)`, with the first error, or on SIGINT or SIGTERM: the cycle in
-  progress finishes, `run` returns, and the component releases what it holds. A second
-  signal terminates the process as usual. `Schedule::handle_signals(false)` leaves the
+  progress finishes, `run` returns, and the component releases what it holds. A signal
+  given again, more than 0.5 s later, terminates the process as usual. `Schedule::handle_signals(false)` leaves the
   signals alone. See Starting, stopping and errors.
 
 - **Real time.** `Schedule::realtime(Realtime::Required)` (or `IfPermitted`) runs the

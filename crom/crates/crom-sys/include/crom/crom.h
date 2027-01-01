@@ -806,7 +806,7 @@ typedef struct crom_schedule_t
   /** Stop after this many cycles. Zero: no limit. */
   uint64_t max_cycles;
   /** Whether SIGINT and SIGTERM end the cycles in order instead of killing the process
-   * (a second signal still does). */
+   * (a signal given again later still does). */
   bool handle_signals;
   /** Whether the cycles are tied to processor `cpu`, with or without real time. */
   bool pin_cpu;

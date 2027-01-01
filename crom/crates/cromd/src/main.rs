@@ -185,7 +185,7 @@ fn main() {
     let clock = args.clock.clone().unwrap_or(ClockPolicy::Auto);
     let policy = args.policy.clone();
     // SIGINT and SIGTERM (crom daemon stop, systemd) end it in order: what it announced is
-    // withdrawn and what it wrote in the domain is removed. A second signal kills it.
+    // withdrawn and what it wrote in the domain is removed. A signal given again later kills it.
     if let Err(e) = crom_shm::shutdown::install() {
         eprintln!("cromd: cannot handle signals ({e}): a signal will kill it without cleaning up");
     }

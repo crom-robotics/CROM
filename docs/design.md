@@ -3056,7 +3056,7 @@ A program with its own loop stops in order with the pattern a ROS 2 programmer e
 - **`ok()`** is one atomic load. If nobody called `init`, the first call takes the signals.
 - **`why()`** says why the program was asked to stop. The first reason wins and stays: `Signal(n)` or `Requested(text)` (from `shutdown("reason")`).
 - **Every wait of CROM wakes on a stop request**, including `Rate::sleep()`.
-- A second Ctrl-C kills as usual.
+- A signal given again kills as usual. The ones that come within 0.5 s of the first are the same request, given twice, and are not counted: a terminal gives Ctrl-C to the whole group and `ros2 run` passes it on to its child again, and so does systemd stopping a unit. Without this, every program started with `ros2 run` was killed in the middle of its orderly stop.
 
 Names: Rust `crom::{init, init_with, ok, shutdown, why, Why}`; C `crom_init`, `crom_ok`, `crom_shutdown`, `crom_why`; Ada `Crom.Request_Shutdown ("reason")` (because `Shutdown` is a life-cycle transition there).
 
