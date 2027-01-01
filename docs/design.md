@@ -138,7 +138,10 @@ test for any new piece: it belongs in CROM if it serves one of them.
    graph.
 4. **Languages as a very thin layer over the core.** This is why Ada and TypeScript fit
    next to Rust, C, C++ and Python at a low cost, and why another language can be added.
-5. **Managed deployment on robots.** `crom deploy`, with versions, rollback and security.
+5. **Managed deployment on robots.** `crom deploy` takes one description of the system,
+   builds it for the robot's processor on the developer's computer or on the robot, and
+   installs it as a numbered release with its exact environment; a release is signed and
+   checked on the robot before it starts, and the robot can go back to an earlier one.
 6. **A system that is seen and operated from outside.** A complete view of the graph, live
    rewiring, monitoring, and management of deployments, available to command-line tools, to
    an operator console (Crom Manager, 19.15) and to assistants through MCP. The graph includes the

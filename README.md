@@ -80,6 +80,9 @@ to grow next to the ROS 2 software you already have, not instead of it.
 - **Monitoring that does not disturb.** `crom ps`, `crom top`, `crom graph` and
   `crom why <topic>` read the state of the system straight from shared memory: rates, ages,
   real connections and how far behind each reader is, without subscribing to anything.
+- **A console in a browser.** Crom Manager shows the graph, component health, resource
+  usage and traces of a running robot, and an operator can remap ports, change parameters
+  and modes, drive life-cycle transitions and deploy a release from it.
 - **Remapping at run time.** Inputs and outputs can be pointed to another topic while the
   component runs.
 - **Cycles with a contract.** A step runs at a fixed rate without drift, on a picture of its
