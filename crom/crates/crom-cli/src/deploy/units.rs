@@ -95,6 +95,17 @@ fn security() -> String {
 /// workspace.
 pub fn script(system: &System, process: &Process) -> String {
     let mut out = preamble(system, &format!("Process {}", process.name));
+    // A ROS 2 node of rmw_zenoh as a client of the router, not a peer: a peer hears another
+    // only over a direct link, which Zenoh makes by gossip and does not make again when it
+    // fails, and the router carries nothing between two peers; cromd then saw neither the node
+    // nor its data, with nothing said (a Unitree Go2, 2026-12-31). The router carries
+    // everything of a client, which waits for its router (it may start before it listens).
+    // Not the router itself; `env:` of the process may say otherwise.
+    if !process.run.contains("rmw_zenohd") {
+        out.push_str(
+            "export ZENOH_CONFIG_OVERRIDE=\"${ZENOH_CONFIG_OVERRIDE:+$ZENOH_CONFIG_OVERRIDE;}mode=\\\"client\\\";connect/timeout_ms=-1;connect/exit_on_failure=false\"\n",
+        );
+    }
     for (key, value) in &process.env {
         out.push_str(&format!("export {key}={}\n", quoted(value)));
     }

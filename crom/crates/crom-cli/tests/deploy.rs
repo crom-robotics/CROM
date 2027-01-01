@@ -223,6 +223,17 @@ fn the_scripts_run_in_the_environment_of_their_release() {
     assert!(at("release=\"$(cd \"$(dirname \"$0\")/..\" && pwd -P)\"") < at("source \"$release/env/activate.sh\""));
     assert!(at("activate.sh") < at("install/setup.bash"));
     assert!(easynav.contains("export ROS_DOMAIN_ID=7\n"));
+    // Its ROS 2 nodes are clients of the router: nothing depends on links between peers
+    assert!(
+        easynav.contains(
+            "export ZENOH_CONFIG_OVERRIDE=\"${ZENOH_CONFIG_OVERRIDE:+$ZENOH_CONFIG_OVERRIDE;}mode=\\\"client\\\";connect/timeout_ms=-1;connect/exit_on_failure=false\"\n"
+        ),
+        "{easynav}"
+    );
+    let mut router = m.processes[2].clone();
+    router.run = "ros2 run rmw_zenoh_cpp rmw_zenohd".into();
+    let router = units::script(&s, &router);
+    assert!(!router.contains("mode="), "the router is not a client of itself: {router}");
     // Zenoh takes the stamps of machines with any clock (D-197), unless the robot says otherwise
     assert!(easynav.contains("export UHLC_MAX_DELTA_MS=\"${UHLC_MAX_DELTA_MS:-3155760000000}\"\n"), "{easynav}");
     assert!(easynav.contains("export RMW_IMPLEMENTATION='rmw_zenoh_cpp'\n"));

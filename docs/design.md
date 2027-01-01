@@ -13944,6 +13944,12 @@ limits, restart limits and logs on every Linux robot. `cromd` does not launch pr
 **Rules.**
 - Process supervision belongs to systemd; lifecycle supervision belongs to `cromd`. A feature
   that needs a process started or limited writes it into a unit.
+- The script of a process makes its ROS 2 nodes clients of the router that wait for it
+  (`ZENOH_CONFIG_OVERRIDE`: `mode="client"`, no connect timeout), not peers: two peers hear
+  each other only over a direct link, which Zenoh makes by gossip and does not make again
+  when it fails, and the router carries nothing between them; the daemon then saw neither
+  the node nor its data, with nothing said (a Unitree Go2). The router itself is not touched,
+  and `env:` of the process may say otherwise.
 - Units are generated from the description and never edited on the robot: an edited unit
   fails the signature check at the next start.
 
