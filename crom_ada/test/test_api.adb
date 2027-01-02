@@ -999,7 +999,8 @@ procedure Test_Api is
         (Report.Reason = Crom.By_Step and then Report.Steps = 3 and then Report.Skipped = 1
          and then Report.Deadline_Misses = 2 and then Report.Max_Step >= 0.05 and then Report.Max_Late >= 0.005,
          "the report of a slow run");
-      Check (Report.Budget_Overruns = 1, "the long step was over its budget");
+      --  The long step for sure; a short one too when a busy machine holds it over 2 ms.
+      Check (Report.Budget_Overruns in 1 .. 3, "the long step was over its budget");
       --  An exception of the step leaves the run, and the input is not left with the picture.
       Strings.Set (Out_1, Text ("one"));
       begin

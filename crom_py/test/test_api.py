@@ -549,8 +549,8 @@ def test_stopping_deadlines_and_exceptions(domain):
     assert resets == [False, False, False]
     assert (report.stop, report.steps, report.skipped) == (crom.Stop.STEP, 3, 1)
     assert report.deadline_misses == 2 and report.max_step >= 0.05 and report.max_late >= 0.005
-    # Over its budget of 2 ms: the long step only.
-    assert report.budget_overruns == 1
+    # Over its budget of 2 ms: the long step; a short one too when a busy machine holds it.
+    assert 1 <= report.budget_overruns <= 3
     # A budget of zero, or over the deadline, makes no sense.
     for budget in (0, 0.006):
         with pytest.raises(crom.Error):

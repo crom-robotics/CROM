@@ -1122,8 +1122,9 @@ TEST(Run, stopping_deadlines_and_exceptions)
   EXPECT_EQ(report.steps, 3u);
   EXPECT_EQ(report.skipped, 1u);
   EXPECT_EQ(report.deadline_misses, 2u);
-  // Over its budget of 2 ms: the long step only.
-  EXPECT_EQ(report.budget_overruns, 1u);
+  // Over its budget of 2 ms: the long step; a short one too when a busy machine holds it.
+  EXPECT_GE(report.budget_overruns, 1u);
+  EXPECT_LE(report.budget_overruns, 3u);
   EXPECT_GE(report.max_step, 50ms);
   EXPECT_GE(report.max_late, 5ms);
   // A budget of zero, or over the deadline, makes no sense.

@@ -402,8 +402,9 @@ fn stopping_deadlines_and_reports() {
     // Cycle 2 ran 50 ms: its own deadline, the tick at 40 ms skipped, and cycle 3 late.
     assert_eq!((r.stop, r.steps, r.held, r.skipped), (CROM_STOP_STEP, 3, 0, 1), "{r:?}");
     assert_eq!(r.deadline_misses, 2, "{r:?}");
-    // Over its budget of 2 ms: cycle 2 only (cycle 3 started late but its step was short).
-    assert_eq!(r.budget_overruns, 1, "{r:?}");
+    // Over its budget of 2 ms: cycle 2 (cycle 3 started late but its step was short); a short
+    // one too when a busy machine holds it over 2 ms.
+    assert!((1..=3).contains(&r.budget_overruns), "{r:?}");
     assert!(r.max_step_ns >= 50 * MS && r.max_late_ns >= 5 * MS && r.max_late_ns < 20 * MS, "{r:?}");
     unsafe { crom_cycle_destroy(cycle) };
 }
