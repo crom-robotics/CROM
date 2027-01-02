@@ -863,12 +863,22 @@ fn queries_and_replies_changed_on_their_way_are_refused() {
     let good = Attachment { sequence: from.sequence, timestamp_ns: 3, gid: from.gid, check: None };
     next.query.reply(&key_of("/sum2", ADD), &encode(&[5]), Some(&good.encode())).unwrap();
     drop(next);
-    let told = eventually("the loss to be told", || match client.take() {
-        Ok(None) => None,
-        other => Some(other),
-    });
-    assert!(matches!(told, Err(crom::Error::Lost { count: 1, cause: crom::Loss::OnLink, .. })), "{told:?}");
-    assert_eq!(client.take().unwrap(), Some((number, AddResponse { sum: 5 })));
+    // The loss is told once and the answer given once; which comes first is not promised (the
+    // answer may be read before the history that shows the gap has it).
+    let mut next = || {
+        eventually("the loss and the answer", || match client.take() {
+            Ok(None) => None,
+            other => Some(other),
+        })
+    };
+    let (first, second) = (next(), next());
+    let lost = |got: &Result<Option<(u64, AddResponse)>, crom::Error>| {
+        matches!(got, Err(crom::Error::Lost { count: 1, cause: crom::Loss::OnLink, .. }))
+    };
+    let answer = |got: &Result<Option<(u64, AddResponse)>, crom::Error>| matches!(got, Ok(Some((n, AddResponse { sum: 5 }))) if *n == number);
+    assert!((lost(&first) && answer(&second)) || (answer(&first) && lost(&second)), "{first:?}, then {second:?}");
+    assert_eq!(client.take().unwrap(), None);
+    assert_eq!(client.lost(), 1);
 }
 
 #[test]

@@ -1316,8 +1316,8 @@ crom_status_t crom_client_call(crom_client_t * client, const uint8_t * data, siz
 
 /** The next answer that arrived, with the number of the request it answers: `*available`
  * tells. `*data` stays valid until the next call on this client. CROM_ERR_LOST once for each
- * loss, before the answers left: answers overwritten before they were taken, or requests its
- * server lost (D-171). */
+ * loss: answers overwritten before they were taken, or requests its server lost (D-171). An
+ * answer that came after a loss may be given before it is told. */
 crom_status_t crom_client_take(
   crom_client_t * client, const uint8_t ** data, size_t * len, uint64_t * seq, bool * available);
 

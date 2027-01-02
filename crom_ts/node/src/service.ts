@@ -218,9 +218,9 @@ export class Client<Req = Message, Res = Message> {
   }
 
   /** The next answer that arrived, with the number of the request it answers (what call()
-   * gave), or undefined: for several requests in flight. Throws Status.Lost once for each loss,
-   * before the answers left: answers overwritten before they were taken, or requests its
-   * server lost (D-171). */
+   * gave), or undefined: for several requests in flight. Throws Status.Lost once for each loss:
+   * answers overwritten before they were taken, or requests its server lost (D-171). An
+   * answer that came after a loss may be given before it is told. */
   take(): [bigint, Res] | undefined {
     const data: unknown[] = [null];
     const len = [0];

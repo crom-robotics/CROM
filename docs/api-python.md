@@ -983,8 +983,8 @@ that could not be read. The code must not use its own server (`Status.WOULD_BLOC
 asked to nobody, and a server does not do what was asked before it started. Every client
 gets only its own answers. A loss is never silent (D-171): answers overwritten before the
 client took them, or requests its server lost because it called faster than the server took
-them (`Options.history` of the client), make `take` raise `Status.LOST` once for each loss,
-before the answers kept; `server.lost` and `client.lost` count them (`greedy_client.py` in
+them (`Options.history` of the client), make `take` raise `Status.LOST` once for each loss (an answer
+that came after it may be given first); `server.lost` and `client.lost` count them (`greedy_client.py` in
 `crom_examples`). `Options.capacity` is the largest request and the largest
 response. A server with no rate of its own waits for its requests:
 `while crom.ok(): if service.wait(1.0): service.serve(add)` (refused inside a step, which

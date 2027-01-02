@@ -114,9 +114,10 @@ package Crom.Services is
    procedure Call (Cl : in out Client; R : Request; Seq : out Interfaces.Unsigned_64);
 
    --  The next answer that arrived, with the number of the request it answers; Available is
-   --  False if there is none. Never waits. Lost_Error once for each loss, before the answers
-   --  left: answers overwritten before they were taken, requests its server lost, or answers
-   --  lost on the link between machines; its message says which (D-171).
+   --  False if there is none. Never waits. Lost_Error once for each loss: answers
+   --  overwritten before they were taken, requests its server lost, or answers lost on the
+   --  link between machines; its message says which (D-171). An answer that came after a loss
+   --  may be given before it is told.
    procedure Take
      (Cl : in out Client; A : out Response; Seq : out Interfaces.Unsigned_64; Available : out Boolean);
 

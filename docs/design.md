@@ -5,10 +5,10 @@ part is, how it works, why it was decided that way, what was considered and reje
 which rules a change must respect.
 
 **Reference commit.** This document describes CROM as of commit
-[`d9a2a9a`](https://github.com/crom-robotics/CROM/commit/d9a2a9a831616058cc56304454b9f20eb95b64b2)
-of the `main` branch (`d9a2a9a831616058cc56304454b9f20eb95b64b2`). To see what has changed
+[`98f7169`](https://github.com/crom-robotics/CROM/commit/98f71693a51c0d3796aa8b18c7d01f3a805a515b)
+of the `main` branch (`98f71693a51c0d3796aa8b18c7d01f3a805a515b`). To see what has changed
 in the code since the design was last brought up to date, compare that commit with the
-current one: `git log d9a2a9a..HEAD`. Every update of this document moves this reference
+current one: `git log 98f7169..HEAD`. Every update of this document moves this reference
 (section 1.4).
 
 ## 1. About this document
@@ -9344,7 +9344,7 @@ from the text above:
   answers them with one message on the reply topic of that client whose number has the top bit
   set (`LOST_MARK | first`) and whose 8 bytes of body say how many (service format 3). The
   `take` of the client gives `Error::Lost { count, cause: Loss::ByServer }` once for them
-  (`Loss::Overwritten` for its own answers overwritten, `Loss::OnLink` for answers lost on the link between machines), before the answers kept, and `lost()`
+  (`Loss::Overwritten` for its own answers overwritten, `Loss::OnLink` for answers lost on the link between machines), and `lost()`
   counts every call it was told lost (C `crom_client_lost`). A second server that tells the same
   loss does not tell it twice. `ask`, `call_wait` and `answer` wait for the newest request,
   which only a newer one could overwrite: they never meet it.
@@ -9392,6 +9392,14 @@ from the text above:
     processors). It keeps up to four until the history passes them (`Handed`, no allocation);
     a fifth forgets the oldest, which is then counted lost if its history overwrote it: the
     count never hides a loss. Test: `two_latest_values_taken_before_their_history_had_them_are_not_lost`.
+  - **The order is not promised.** A loss is told once and an answer given once, but an
+    answer that came after a loss may be given before the loss is told: the client learns
+    of a gap from the history of its reply topic, and reads an answer from the slot before
+    that history has it (a writer sets its slot first). What a program can rely on is the
+    number each answer carries, and that every call is answered or told lost.
+    - *Rejected.* The numbers a writer left unused carried in the slot too, so that a gap
+      shows without the history: a change of the slot format for an order no program needs
+      (answers of two servers already come in any order).
   - **Not covered.** The gateway as the server of local clients reads their requests with its
     own reader and does not tell them which were overwritten there; a request whose query
     outside got no answer is told lost to its client as an answer lost (D-175, 13.20); an action

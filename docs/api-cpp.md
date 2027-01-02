@@ -1283,8 +1283,8 @@ an error of the library is thrown at once.
 asked to nobody, and a server does not do what was asked before it started. Every client
 gets only its own answers. A loss is never silent (D-171): answers overwritten before the
 client took them, or requests its server lost because it called faster than the server took
-them (`Options::history` of the client), make `take` throw `Status::Lost` once for each loss,
-before the answers kept; `Server::lost()` and `Client::lost()` count them. `Options::capacity`
+them (`Options::history` of the client), make `take` throw `Status::Lost` once for each loss (an answer
+that came after it may be given first); `Server::lost()` and `Client::lost()` count them. `Options::capacity`
 is the largest request and the largest response. A server with no rate of its own waits for its requests:
 `while (crom::ok()) { if (service.wait(1s)) { service.serve(add); } }` (refused inside a
 step, which looks with `serve`). A server that runs in one way wakes when it is asked, and

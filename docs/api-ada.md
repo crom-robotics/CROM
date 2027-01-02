@@ -777,7 +777,8 @@ Timeout)` sleeps until one may have, and `Call_Wait (Client, R, Timeout, A, Avai
 and waits for the answer (`Available` false if it did not come in time: `Take` hands it out
 if it comes later). A loss is never silent (D-171): answers overwritten before the client
 took them, or requests its server lost because it called faster than the server took them,
-make `Take` raise `Lost_Error` once for each loss, before the answers kept; `Lost (Server)`
+make `Take` raise `Lost_Error` once for each loss (an answer that came
+after it may be given first); `Lost (Server)`
 and `Lost (Client)` count them. With `crom_ada_add_executable`, give the parts of the service in `TYPES`
 (`example_interfaces/srv/AddTwoInts_Request example_interfaces/srv/AddTwoInts_Response`).
 `add_two_ints_server_ada` and `add_two_ints_client_ada` in `crom_examples` are complete

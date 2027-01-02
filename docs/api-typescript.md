@@ -453,7 +453,8 @@ one may have arrived, away from the thread of Node. A client is used by one call
 asks and waits go in line, and while one is in flight the other calls are refused
 (`Status.WouldBlock`). A loss is never silent (D-171): answers overwritten before the client
 took them, or requests its server lost because it called faster than the server took them,
-make `take()` throw `Status.Lost` once for each loss, before the answers kept;
+make `take()` throw `Status.Lost` once for each loss (an answer that came
+after it may be given first);
 `server.lost()` and `client.lost()` count them.
 
 Every wait in TypeScript takes seconds as the core does (D-118): `0` does not wait,
