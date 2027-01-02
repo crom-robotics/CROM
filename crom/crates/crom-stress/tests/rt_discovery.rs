@@ -173,10 +173,11 @@ fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
     }
     // A late cycle the cycle without CROM, measured after, did not show: a transient of the
     // platform or CROM's. Judged, as the bench's other real-time scenarios are, on a machine kept
-    // to measure real time (stress-ng and cyclictest there); not on one shared, as the CI's.
+    // to measure real time (a real-time kernel, stress-ng and cyclictest); not on one shared, as
+    // the CI's, nor on a kernel that bounds no wake-up: a 1 ms cycle woken late there is its own.
     if !measuring_machine() {
         eprintln!(
-            "NOT JUDGED on this machine (no stress-ng and cyclictest): {crom}; the same cycle without CROM: {}",
+            "NOT JUDGED on this machine (no real-time kernel with stress-ng and cyclictest): {crom}; the same cycle without CROM: {}",
             bare.said
         );
         return;
@@ -184,7 +185,7 @@ fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
     panic!("{crom}; the same cycle without CROM: {}", bare.said);
 }
 
-// Whether this machine has what the bench measures real time with, as its real-time scenarios ask.
+// Whether this machine can measure real time: a real-time kernel and the tools of the bench.
 fn measuring_machine() -> bool {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let found = |tool: &str| {
@@ -192,7 +193,9 @@ fn measuring_machine() -> bool {
             .chain([PathBuf::from("/usr/sbin"), PathBuf::from("/sbin")])
             .any(|d| d.join(tool).is_file())
     };
-    found("stress-ng") && found("cyclictest")
+    // PREEMPT_RT says so here; any other kernel gives no bound to a wake-up.
+    let realtime_kernel = std::fs::read_to_string("/sys/kernel/realtime").is_ok_and(|v| v.trim() == "1");
+    realtime_kernel && found("stress-ng") && found("cyclictest")
 }
 
 // What the same cycle without CROM did.

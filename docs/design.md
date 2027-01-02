@@ -11413,8 +11413,10 @@ the machine.
      and assert only what holds under any load (16.18). There are as few of them as the
      platform needs.
    - *Timing*. These measure real time and real-time behaviour. They are judged only on a
-     machine prepared to measure (the stress bench, 16.18). In the CI they run, and their
-     verdict says "not judged".
+     machine prepared to measure: a real-time kernel (`/sys/kernel/realtime` says 1) with
+     the tools of the stress bench (16.18). Elsewhere, the CI and a desktop kernel included,
+     they run and their verdict says "not judged": such a kernel bounds no wake-up, so a
+     late 1 ms cycle there says nothing of CROM.
 6. **A test never reaches the user's domain, and leaves nothing.** Today isolation depends
    on each test remembering to use its `TestDomain`. Two forgot (2026-12-29): a test that
    makes the component of the process, and one through the C interface. They left dead
