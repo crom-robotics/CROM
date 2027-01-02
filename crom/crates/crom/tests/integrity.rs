@@ -425,17 +425,20 @@ fn a_slot_that_cannot_be_read_is_an_error_each_time_it_is_looked_at_again() {
     let mut c = t.component("reader");
     let mut input = c.connect_in_bytes("/cut", NUM, Options::default()).unwrap();
     // Where a writer of the topic would be, a file too short for a header, of a process that
-    // runs (this one): a slot of a process that is gone is stale, not an error.
+    // runs (this one): a slot of a process that is gone is stale, not an error. Its name is
+    // learnt in another domain: a look that saw the whole writer go here would clean what
+    // took its name.
     let owner = format!("{}-97", std::process::id());
     let slot = crom_shm::slot_name("/cut", &owner).unwrap();
-    let raw = crom_shm::Writer::create(&t.dir, &slot, &[3; 32], crom_shm::WriterConfig::new(64, 4)).unwrap();
-    let data = std::fs::read_dir(&t.dir)
+    let elsewhere = TestDomain::new();
+    let raw = crom_shm::Writer::create(&elsewhere.dir, &slot, &[3; 32], crom_shm::WriterConfig::new(64, 4)).unwrap();
+    let data = std::fs::read_dir(&elsewhere.dir)
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
         .find(|p| p.to_string_lossy().contains(&owner) && p.extension().is_some_and(|x| x == "data"))
         .unwrap();
     drop(raw);
-    std::fs::write(&data, [0u8; 8]).unwrap();
+    std::fs::write(t.dir.join(data.file_name().unwrap()), [0u8; 8]).unwrap();
     // A slot that comes and goes, for the discoverer to look.
     let bump = crom_shm::slot_name("/bump", "1-0").unwrap();
     drop(crom_shm::Writer::create(&t.dir, &bump, &[3; 32], crom_shm::WriterConfig::new(64, 4)).unwrap());
