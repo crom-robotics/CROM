@@ -123,7 +123,9 @@ to grow next to the ROS 2 software you already have, not instead of it.
   environment of the workspace, with its packages built here for the robot (or on it),
   runs it as a service, checks that it comes up and goes back to the release before when it
   does not, as a transaction a cut connection or a reboot does not leave half done; what
-  runs is signed whole and checked before any of it runs (the cases covered are in [docs/deploy.md](docs/deploy.md#a-switch-is-a-transaction)); `crom doctor` says what the robot needs
+  runs is signed whole and checked before any of it runs (the cases covered are in [docs/deploy.md](docs/deploy.md#a-switch-is-a-transaction)); `crom doctor` says what the robot needs.
+  `crom deploy init` starts a workspace from a profile: any directory with a
+  `crom.system.yaml`, found on disk; `crom` carries no list of robots
   ([docs/deploy.md](docs/deploy.md)).
 
 ## A component
@@ -211,7 +213,7 @@ there is nothing to launch for it.
 | [`crom_dds_bridge`](crom_dds_bridge) | A bridge of topics between DDS and CROM, for hardware that speaks only DDS |
 | [`crom_ros2`](crom_ros2) | ROS 2 and CROM in one program: one init and one run for `rclcpp` and `rclpy` |
 | [`crom_examples`](https://github.com/crom-robotics/crom_examples) (own repository) | Small components that talk to each other and to ROS 2 nodes |
-| [`crom_deployments`](https://github.com/crom-robotics/crom_deployments) (own repository) | Workspaces that deploy a navigation system to real robots with `crom deploy`: a Unitree Go2, an iRobot Create 3, a simulated Kobuki |
+| [`crom_deployments`](https://github.com/crom-robotics/crom_deployments) (own repository) | Workspaces that deploy a navigation system to real robots with `crom deploy`, each a profile for `crom deploy init`: a Unitree Go2, an iRobot Create 3, a TurtleBot 4, a Kobuki, a simulated Kobuki |
 | [`crom_bench`](crom_bench) | The same publisher and subscriber as CROM components and as ROS 2 nodes, to measure |
 | [`crom_guide_test`](crom_guide_test) | Builds and runs the first package of the guide as it is written there (tests only) |
 

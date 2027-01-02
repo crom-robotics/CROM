@@ -436,7 +436,7 @@ While a long step runs, its line says how far it is, measured: the packages buil
 installed, the megabytes brought or sent, the processes that run.
 
 ```
-  [2/8] building the packages here for linux-aarch64 ... 6 of 33 packages, crom_std_msgs (18 %, 1 min 40 s)
+  [2/8] building the packages here for linux-aarch64 ... 6 of 33 packages, easynav_common (18 %, 1 min 40 s)
 ```
 
 The percentage counts packages, and some take much longer than others: it says how much is

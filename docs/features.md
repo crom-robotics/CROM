@@ -1118,6 +1118,27 @@ accident: a domain runs one format of the store, what is kept on disk is read by
 version, and what crosses the network only adds ([formats](formats.md),
 [deploy](deploy.md#what-runs-is-what-was-built-signed-releases)).
 
+## From the desk to the robot
+
+`crom deploy` puts a described system on its machines from this computer: the environment
+locked in the workspace, its packages built here for the robot (or on it), each process as a
+service, a release that is checked as it comes up and gone back from when it does not.
+`crom doctor` says first what the robot lacks ([deploy](deploy.md)).
+
+A workspace starts from a **profile**: any directory that holds a `crom.system.yaml`.
+`crom deploy init --list` shows those found under the directory of the command, the active
+workspace and the directories the user names, and `--robot` copies one, setting only how
+the robot is reached, its platform and its name; without it, an empty form. `crom` carries
+no list of robots, and completion offers what is on disk
+([deploy](deploy.md#starting-from-a-robot-crom-deploy-init)).
+
+What is the user's to say for every workspace is one optional YAML file,
+`~/.config/crom/crom.yaml`: the ROS 2 distribution and the channels of a new environment,
+in their order, and where profiles are looked for. `crom config` says what is in force and
+where each value comes from. It never changes what a described workspace deploys: that is
+read from the workspace, whose `crom.system.yaml` may say its own distribution and
+channels ([deploy](deploy.md#your-settings-configcromcromyaml)).
+
 ## Languages and platforms
 
 - **Rust**, **C++**, **Python**, **Ada** and **TypeScript** APIs, with the same model in all of
