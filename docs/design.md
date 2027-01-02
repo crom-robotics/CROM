@@ -5,10 +5,10 @@ part is, how it works, why it was decided that way, what was considered and reje
 which rules a change must respect.
 
 **Reference commit.** This document describes CROM as of commit
-[`eb0e7b3`](https://github.com/crom-robotics/CROM/commit/eb0e7b378cc63fb503fd03b5c705dbdb7c66fea5)
-of the `main` branch (`eb0e7b378cc63fb503fd03b5c705dbdb7c66fea5`). To see what has changed
+[`ec6d0ea`](https://github.com/crom-robotics/CROM/commit/ec6d0ea3fb823b9858803a1740ef50271985b606)
+of the `main` branch (`ec6d0ea3fb823b9858803a1740ef50271985b606`). To see what has changed
 in the code since the design was last brought up to date, compare that commit with the
-current one: `git log eb0e7b3..HEAD`. Every update of this document moves this reference
+current one: `git log ec6d0ea..HEAD`. Every update of this document moves this reference
 (section 1.4).
 
 ## 1. About this document
@@ -9385,6 +9385,13 @@ from the text above:
     it was: the history never hands it out again, nor counts it lost if it overwrote it. Before, the one handed
     out was counted lost too when the history overwrote it: 401 of 400 calls answered or told
     lost (`lost_and_answered_add_up_to_what_was_asked_with_a_server_that_runs_meanwhile`).
+    It keeps more than one: with a short history a writer overwrites a message as
+    the reader gets to it, the history shows nothing, and the next drain hands out the next
+    latest value too; a reader that kept only the last one counted the first lost when the
+    history went past both (the same 401 of 400, seen in the CI and 1 of 60 runs on two
+    processors). It keeps up to four until the history passes them (`Handed`, no allocation);
+    a fifth forgets the oldest, which is then counted lost if its history overwrote it: the
+    count never hides a loss. Test: `two_latest_values_taken_before_their_history_had_them_are_not_lost`.
   - **Not covered.** The gateway as the server of local clients reads their requests with its
     own reader and does not tell them which were overwritten there; a request whose query
     outside got no answer is told lost to its client as an answer lost (D-175, 13.20); an action
@@ -14599,6 +14606,103 @@ reads its stack with every library loaded. The fake robot shares the kernel of t
 this computer's: the test says which kind it met, and it covers the others with the doctor's
 reading of each.
 
+### 20.15 Robot profiles are read from the workspace, not compiled in (D-199)
+
+**Status.** Proposed.
+
+**The problem.** `crom deploy init --list` shows `kobuki`, `icreate3`, `turtlebot4` and
+`custom` because the `crom` command carries them: a table of profiles, the whole
+`crom.system.yaml` of each as text in its sources, the fragments of two lidar drivers, and a
+case by robot name that adds the messages of one base to `pixi.toml`. Those texts name the
+packages, the leader node and the command line of one application (EasyNav). The grammar of
+the command line repeats the four names, as a fixed list, for completion and for the help. So
+the command knows robots, drivers and an application; a robot is added by changing and
+rebuilding CROM; and the deployments that are really used, each a directory with its
+`crom.system.yaml`, are not seen by the command that lists what there is to start from, nor
+by its completion. The list of distributions a `pixi.toml` can be written for is closed in the
+same way, and already lacks one.
+
+**What.** A profile is **a directory that holds a `crom.system.yaml`**: any described system
+is something to start from. `crom deploy init` and its completion find them on disk, and the
+command carries only the empty form.
+
+**How.**
+
+1. **Where they are looked for.** Under the directory the command runs in, and under the
+   workspace that is active (the parent of each entry of `COLCON_PREFIX_PATH`, where its
+   `src` is). `--from <dir>` looks only there.
+2. **What is looked at.** Directories, six levels deep at most, links not followed, without
+   what tools make (`build`, `install`, `log`, `target`, `.git`, `.pixi`, `node_modules`: the
+   list `crom deploy` already skips packages with). A directory with a `crom.system.yaml` is a
+   profile and nothing below it is looked at, as colcon does with a package: a deployment
+   that holds the sources of CROM does not list what is inside them. `COLCON_IGNORE` does not
+   hide it: it says the directory is not a package, and it is not.
+3. **Its name and what is said of it.** The name of its directory. `--list` shows the name,
+   the first comment line of its file, and its path from where the command runs. Two with one
+   name are both shown, and `--robot` then asks for the path; `--robot` takes a name or a
+   path. A file that does not read is listed with why, and cannot be started from.
+4. **Completion.** `crom deploy init --robot <Tab>` gives the names the same search finds
+   now, in this directory and this workspace (with `--from <dir>` already on the line, those
+   under it), and `custom`; a name that repeats is given as its paths. `--from <Tab>`
+   completes directories. In the grammar the fixed list of names becomes a kind of word
+   answered by the search, as `--target` is answered by the machines of the description:
+   the list, `--robot` and completion share one function and cannot disagree. Its cost is
+   that of the search, paid when the key is pressed and bounded by its depth; nothing is
+   kept between two presses. No other completion had names of its own: `crom shell`,
+   `crom run` and `crom env` complete the machines this user deployed to (the file of
+   routers `crom deploy` writes, D-95), and `--target` and the processes come from the
+   `crom.system.yaml` at hand.
+5. **What `init` writes.** The `crom.system.yaml` of the profile, and its `pixi.toml` and
+   `pixi.lock` when the directory written to has no `pixi.toml`. `--name`, `--ssh` and
+   `--platform` replace the `system:` line and the `ssh:` and `platform:` lines of its
+   machine (`--target M` when it has several): those lines only, comments kept. What is
+   written must read, as today. It says where the profile was, for what else that directory
+   holds (parameters, packages, a `.repos` file), which is not copied: it is the sources of a
+   workspace, not its description.
+6. **The empty form.** Without `--robot` (or `--robot custom`, kept as its name) `init`
+   writes what it writes today for `custom`: a router, one process to fill in, and a
+   `pixi.toml` with ROS 2 and `rmw_zenoh_cpp`. It is the only text of a description in the
+   command, and names no robot, driver or application.
+7. **`--distro`.** Any name: it goes into the channel of the `pixi.toml` of the empty form,
+   and `pixi lock` says whether that channel exists. No list in the command.
+8. **What leaves the command.** The table of profiles, the Kobuki and Create 3 texts, the
+   lidar fragments, the case that adds `irobot-create-msgs`, and the four names in the
+   grammar and the help. The examples in the help name `robot`, not a robot.
+9. **Where the three go.** To the repository of deployments, each as a directory with its
+   `crom.system.yaml` and `pixi.toml`, lines marked `CHECK` kept: `kobuki`, `icreate3` (the
+   one used on the robot is there already) and `turtlebot4`. A user clones it, or writes a
+   directory of their own, and `--list` and completion show it.
+
+**Why.** What a robot is belongs with the robot: in a file a user can read, copy, change and
+share without touching CROM. The command then needs one mechanism (find, show, complete,
+copy, set three lines) where it had a table, five texts, two cases by name and a second copy
+of the names, and a deployment that works becomes a profile by being there.
+
+**Rules.**
+- The sources of CROM name no robot, driver or application outside their tests.
+  `tools/one_way.sh` refuses the names that were there (`easynav`, `kobuki`, `icreate`,
+  `turtlebot`, `irobot`) in `crom-cli/src` outside test modules.
+- One search, used by the list, by `--robot` and by completion.
+- A profile is never run or built to be listed or completed: its file is read, nothing else.
+
+**Rejected.**
+- *Keeping the built-in profiles and adding those on disk.* Two ways to be a profile, and the
+  built-in ones keep the application inside the command.
+- *Profiles installed by packages (`share/<package>/...`, found through the ament index).* A
+  deployment is a workspace (a lock file, sources, parameters), not a file a package
+  installs; it can be added later as one more place to look in, without changing the rest.
+- *A list fetched from the network.* A command that lists what is on this computer must not
+  need a link, and what it would fetch is a repository the user can clone.
+- *A cache of what the search found, for completion.* It would answer with what is no longer
+  there; the search is bounded and fast enough to run at each press.
+
+**Tests.** The search (depth, what is skipped, nothing below a profile, links, the active
+workspace, `--from`); names that repeat; a file that does not read; the three lines replaced
+with their comments kept, for one machine and for several; completion of `--robot` (names,
+paths for a name that repeats, with and without `--from`, in a directory with none) and of
+`--from`; the empty form unchanged; and the end to end test of the fake robot starting from a
+profile in a directory.
+
 ## 21. Security
 
 Security in CROM covers who can read and write the data of a machine, what crosses the
@@ -16920,3 +17024,5 @@ When you add a decision, add its row.
 | D-194 | 7.15 One package for the types of the ROS 2 interfaces | 7.5, 17.2, D-63, D-136 |
 | D-195 | 19.22 What a writer killed as it closes leaves is taken away | 5.11, D-113, SR-17 |
 | D-197 | 10.13 A robot keeps its own clock, whatever it says | 10.9, 10.10, D-27, D-28, D-117, D-149 |
+| D-198 | 7.16 Types made where they are used, from the ROS 2 package itself | 7.5, 7.15, 17.2, D-136, D-194 |
+| D-199 | 20.15 Robot profiles are read from the workspace, not compiled in | 20.8, D-75, D-94, D-95 |
