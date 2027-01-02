@@ -563,6 +563,14 @@ fn a_value_past_what_it_is_good_for_does_not_go_out_and_its_lifespan_is_announce
     assert_eq!(payload, encode_text("fresh"));
 }
 
+// The attachment of a publisher outside CROM, as rmw_zenoh's: its next number, now.
+fn attached() -> crom_zenoh::protocol::AttachmentBytes {
+    static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Attachment { sequence, timestamp_ns: now as i64, gid: [8; 16], check: None }.encode()
+}
+
 #[test]
 fn external_data_reaches_local_readers() {
     let f = Fixture::new();
@@ -595,18 +603,21 @@ fn external_data_reaches_local_readers() {
     assert_eq!(got.0, long);
     assert_eq!(f.stats().dropped_in, 0);
 
-    // Without attachment the stamp is the arrival time.
+    // Without the attachment every publisher sends, or with one of another form, it is not
+    // a message of the topic: refused and counted, never handed to a reader.
+    let (refused, taken) = (f.stats().refused_in, f.stats().forwarded_in);
     publisher.put(&encode_text("no metadata"), None).unwrap();
-    let got = eventually("the next sample", || input.get().unwrap().filter(|t| t.0 == "no metadata").cloned());
-    assert_eq!(got.0, "no metadata");
-    assert!(input.age().unwrap() < Duration::from_secs(5));
-    assert_eq!(f.stats().errors, 0);
+    f.wait_stats("the sample without attachment to be refused", |s| s.refused_in == refused + 1);
+    publisher.put(&encode_text("half metadata"), Some(&stamped.encode()[..20])).unwrap();
+    f.wait_stats("the sample with a cut attachment to be refused", |s| s.refused_in == refused + 2);
+    assert_eq!(input.get().unwrap().map(|t| t.0.clone()), Some(long.clone()));
+    assert_eq!((f.stats().forwarded_in, f.stats().errors), (taken, 0));
 
     // When the last local reader goes, so does the bridge.
     drop(input);
     f.wait_stats("the bridge to stop", |s| s.inbound == 0);
     let quiet = f.stats().forwarded_in;
-    publisher.put(&encode_text("nobody home"), None).unwrap();
+    publisher.put(&encode_text("nobody home"), Some(&attached())).unwrap();
     f.settle();
     assert_eq!(f.stats().forwarded_in, quiet);
 }
@@ -625,7 +636,7 @@ fn readers_of_one_external_topic_share_the_bridge_with_the_largest_size() {
         f.ext.declare_publisher(&topic_key(DOMAIN, "/chatter", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
     let long = "y".repeat(1000);
     let got = eventually("a sample only the larger size admits", || {
-        publisher.put(&encode_text(&long), None).unwrap();
+        publisher.put(&encode_text(&long), Some(&attached())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         large.get().unwrap().cloned()
     });
@@ -648,7 +659,7 @@ fn local_and_external_writers_share_a_topic() {
     let publisher =
         f.ext.declare_publisher(&topic_key(DOMAIN, "/chatter", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
     let got = eventually("an external sample next to the local ones", || {
-        publisher.put(&encode_text("external"), None).unwrap();
+        publisher.put(&encode_text("external"), Some(&attached())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         input.get().unwrap().filter(|t| t.0 == "external").cloned()
     });
@@ -662,7 +673,7 @@ fn local_and_external_writers_share_a_topic() {
     let _ = input.drain(|_, _| ()).unwrap();
     out.set(&Text("local again".into())).unwrap();
     let before = f.stats().forwarded_in;
-    publisher.put(&encode_text("external again"), None).unwrap();
+    publisher.put(&encode_text("external again"), Some(&attached())).unwrap();
     f.wait_stats("the external sample", |s| s.forwarded_in > before);
     let mut seen = Vec::new();
     assert_eq!(input.drain(|t, _| seen.push(t.0.clone())).unwrap(), 2);
@@ -673,7 +684,7 @@ fn local_and_external_writers_share_a_topic() {
     // The local writer leaves: the external data still flows.
     drop(out);
     let got = eventually("external data alone", || {
-        publisher.put(&encode_text("still external"), None).unwrap();
+        publisher.put(&encode_text("still external"), Some(&attached())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         input.get().unwrap().filter(|t| t.0 == "still external").cloned()
     });
@@ -1033,8 +1044,8 @@ fn remapping_moves_the_endpoints_on_the_graph_and_the_bridges() {
     let old = f.ext.declare_publisher(&topic_key(DOMAIN, "/in_a", TEXT, &hash, None).unwrap()).unwrap();
     let new = f.ext.declare_publisher(&topic_key(DOMAIN, "/in_b", TEXT, &hash, None).unwrap()).unwrap();
     let got = eventually("external data on the new name", || {
-        old.put(&encode_text("stale route"), None).unwrap();
-        new.put(&encode_text("new route"), None).unwrap();
+        old.put(&encode_text("stale route"), Some(&attached())).unwrap();
+        new.put(&encode_text("new route"), Some(&attached())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         input.get().unwrap().cloned()
     });
@@ -1870,7 +1881,7 @@ fn a_local_input_is_not_fed_from_outside_even_beside_one_that_is() {
     let publisher =
         f.ext.declare_publisher(&topic_key(DOMAIN, "/cmd_vel", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
     eventually("the open reader to get it", || {
-        publisher.put(&encode_text("from outside"), None).unwrap();
+        publisher.put(&encode_text("from outside"), Some(&attached())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         open.get().unwrap().cloned()
     });
@@ -1988,7 +1999,7 @@ impl FakeWorld {
                                 };
                                 let mut bytes = Vec::new();
                                 msg.encode(&mut bytes).unwrap();
-                                scan.put(&bytes, None).unwrap();
+                                scan.put(&bytes, Some(&attached())).unwrap();
                                 at += 100_000_000;
                             }
                         });

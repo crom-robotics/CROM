@@ -8223,6 +8223,16 @@ gets to its readers: a middleware for critical systems must not.
 3. **From a ROS 2 node** nothing changes: `rmw_zenoh` attaches no check, so its messages are
    taken as today; `crom ps` and the docs say that what comes from outside CROM is not checked.
    A topic declared with `integrity` keeps refusing what comes unchecked (D-110).
+4. **A sample without its attachment is not a message.** Every publisher of `rmw_zenoh` and
+   every CROM daemon attaches the number, stamp and publisher of what it sends, and
+   `rmw_zenoh` itself takes no sample without them. One that comes with no attachment, or
+   with one of another form, is refused and counted (`refused_in`) and said, never written
+   for a reader. It was the hole the first three points left: a full run of `two_machines`
+   read a message of 27 bytes on a latest-only topic, which were the last bytes of the
+   framing of a message and the first 22 of its attachment (its number, its stamp, the
+   start of its publisher): Zenoh had handed a window of a frame as a sample after a cut,
+   with no attachment of its own, and what has none was taken as it came, as from a ROS 2
+   node.
 
 **Cost.** A CRC32 per message crossing, at the sender and at the receiver (hardware CRC32C:
 some 10 GB/s; 48 KiB in about 5 us), 4 bytes more per attachment. To measure before deciding:
@@ -8235,7 +8245,8 @@ check where the message enters the machine is enough, and it is where the loss i
 
 **Tests.** A gateway test that puts a message whose bytes changed after its check (as the cut
 frame does) and sees it refused, counted and told lost, never read; a query and a reply the
-same; the bench's `two_machines` judges, as now, that no message is ever read wrong.
+same; one that puts a sample with no attachment and one with a cut attachment, and sees
+both refused and counted, never read; the bench's `two_machines` judges, as now, that no message is ever read wrong.
 
 **As implemented** (`cromd/src/wire_check.rs`, `gateway.rs`, `services.rs`, `numbering.rs`):
 - **One check, made as the slot is read.** The forwarder makes the CRC of D-110

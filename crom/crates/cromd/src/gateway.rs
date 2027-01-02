@@ -1963,6 +1963,19 @@ impl Refusals {
         Refusals { voice, topic: topic.to_string(), way, rarely }
     }
 
+    // A sample that came without the attachment every publisher sends.
+    fn note_unattached(&self) {
+        let Some(n) = self.rarely.lock().unwrap_or_else(|e| e.into_inner()).note() else { return };
+        let text = format!(
+            "refused {n} message(s) of {} {}: it came without the attachment every publisher sends \
+             (its number, stamp and publisher): not a message of this topic (said at most every {} s)",
+            self.topic,
+            self.way,
+            REFUSALS_SAID_EVERY.as_secs()
+        );
+        self.voice.say(Kind::Integrity, crom::Level::Error, &text);
+    }
+
     fn note(&self, verdict: crom_shm::integrity::Verdict) {
         let Some(why) = crom::integrity::Refusal::of(verdict) else { return };
         let Some(n) = self.rarely.lock().unwrap_or_else(|e| e.into_inner()).note() else { return };
@@ -2376,8 +2389,16 @@ impl InboundSink {
     // `live`: it was just published, not part of the past that was asked for (whose delay
     // says nothing about the clock of who sent it).
     fn write(&self, len: usize, attachment: Option<&[u8]>, live: bool, fill: impl FnOnce(&mut [u8]) -> bool) {
-        let attachment = attachment.and_then(|a| Attachment::decode(a).ok());
-        if attachment.as_ref().is_some_and(|a| a.gid[..GID_SESSION_LEN] == self.own) {
+        // Every publisher of rmw_zenoh and every CROM daemon sends its attachment, and rmw_zenoh
+        // takes no sample without it: one that comes without it, or with one of another form,
+        // is not a message of this topic (Zenoh has handed a window of another frame as a
+        // sample, after a cut link). Never taken as it comes: refused and said.
+        let Some(a) = attachment.and_then(|a| Attachment::decode(a).ok()) else {
+            self.counters.refused_in.fetch_add(1, Ordering::SeqCst);
+            self.refused.note_unattached();
+            return;
+        };
+        if a.gid[..GID_SESSION_LEN] == self.own {
             // Forwarded by this gateway for a local writer: local readers already have it.
             return;
         }
@@ -2388,36 +2409,34 @@ impl InboundSink {
         let source = self.clock.state().source;
         let system = matches!(source, crom_shm::ClockSource::System | crom_shm::ClockSource::Common);
         let arrival = if source == crom_shm::ClockSource::Common { self.clock.now_ns() } else { now_ns() };
-        let (stamp, offset) = match (system, &attachment) {
-            (true, Some(a)) => {
-                let mut clocks = self.clocks.lock().unwrap_or_else(|e| e.into_inner());
-                let offset = if live {
-                    let (offset, changes) = clocks.observe(a.gid, &self.record.topic, a.timestamp_ns, arrival);
-                    say(&self.voice, &changes);
-                    Some(offset)
-                } else {
-                    clocks.offset(&a.gid)
-                };
-                let stamp = offset.map_or(a.timestamp_ns, |o| a.timestamp_ns.saturating_add(o));
-                (stamp.min(arrival), offset)
-            }
-            (true, None) => (arrival, None),
-            (false, _) => (self.clock.now_ns(), None),
+        let (stamp, offset) = if system {
+            let mut clocks = self.clocks.lock().unwrap_or_else(|e| e.into_inner());
+            let offset = if live {
+                let (offset, changes) = clocks.observe(a.gid, &self.record.topic, a.timestamp_ns, arrival);
+                say(&self.voice, &changes);
+                Some(offset)
+            } else {
+                clocks.offset(&a.gid)
+            };
+            let stamp = offset.map_or(a.timestamp_ns, |o| a.timestamp_ns.saturating_add(o));
+            (stamp.min(arrival), offset)
+        } else {
+            (self.clock.now_ns(), None)
         };
         let mut guard = self.inflow.lock().unwrap_or_else(|e| e.into_inner());
         // What never came of its writer, by the jump of its number: lost to the readers here,
         // told as a gap in the numbers of this writer before this message (D-175). Only what
         // is published now: the past asked for comes as it is kept.
         // Whether its writer was heard from before: a message of it refused is a loss to tell.
-        let known = attachment.as_ref().is_some_and(|a| guard.gaps.knows(&a.gid));
-        if let (Some(a), true) = (&attachment, live) {
+        let known = guard.gaps.knows(&a.gid);
+        if live {
             let gap = guard.gaps.came(a.gid, a.sequence);
             if gap > 0 {
                 self.counters.lost_in.fetch_add(gap, Ordering::SeqCst);
                 guard.lost += gap;
             }
         }
-        if let (Some(a), true) = (attachment, self.record.transient_local) {
+        if self.record.transient_local {
             // Only where the past is asked for can a sample come twice.
             let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
             if seen.contains(&(a.gid, a.sequence)) {
@@ -2448,17 +2467,13 @@ impl InboundSink {
             // What was sent, as it came, before anything here changes it: every message of a
             // CROM daemon carries its check (D-185), and a topic declared checked takes none
             // without one (D-110). Published, it is checked again for the readers here.
-            let verdict = match &attachment {
-                Some(a) => crate::wire_check::verify(self.wire, a, buffer, self.integrity, &self.origins),
-                None if self.integrity => Verdict::Unchecked,
-                None => Verdict::Good,
-            };
+            let verdict = crate::wire_check::verify(self.wire, &a, buffer, self.integrity, &self.origins);
             if verdict != Verdict::Good {
                 refused = Some(verdict);
                 return false;
             }
-            if let (Some(a), Some(_)) = (&attachment, offset) {
-                self.move_stamps(buffer, a, live);
+            if offset.is_some() {
+                self.move_stamps(buffer, &a, live);
             }
             if self.arrivals.active() {
                 first = self.headers.first(buffer).and_then(|at| timeline::stamp_at(buffer, at));

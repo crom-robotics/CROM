@@ -16,7 +16,8 @@
 //! query or a reply puts in its attachment the check D-110 defines (what it is, its number,
 //! its stamp, its bytes), made as it reads the slot; the gateway that receives it verifies it
 //! before anything is written or answered. What comes from outside CROM (a ROS 2 node) carries
-//! no check and is taken as it comes; what a CROM daemon sends always carries one.
+//! no check and is taken with the attachment `rmw_zenoh` sends; a sample without an attachment
+//! is no message and is refused; what a CROM daemon sends always carries a check.
 
 use crom_shm::integrity::{topic_id, Check, Verdict};
 use crom_zenoh::protocol::Attachment;
