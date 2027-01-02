@@ -146,7 +146,10 @@ check "and it runs" bash -c "grep -q '^release 1,' status3.txt && test \$(grep -
 
 # A crash leaves its evidence (D-192): the process of the talker's unit killed by SIGSEGV dumps
 # core, systemd starts it again, status says so, and crom deploy core brings the core here with
-# every file it had loaded. The fake robot shares this computer's kernel, and its core pattern.
+# every file it had loaded. The fake robot shares this computer's kernel, and its core pattern:
+# a pattern that pipes to a program (apport, systemd-coredump) runs that program of this
+# computer, which keeps nothing of a crash inside a container ("crashed in a container without
+# apport support"); then the robot has no core, and crom deploy core must say so and why.
 on_robot "pkill -SEGV -f 'ros2 run crom_examples talker'"
 for _ in $(seq 30); do
   deadline 60 "$CROM" deploy status > crash.txt 2>&1
@@ -159,7 +162,7 @@ echo "     (core pattern of this computer: $pattern)"
 rm -rf "$WORK/core-talker"
 deadline 900 "$CROM" deploy core talker --to "$WORK/core-talker" > core.log 2>&1
 case "$pattern" in
-  '|'*systemd-coredump*|'|'*apport*|[!'|']*)
+  [!'|']*)
     check "crom deploy core brings the core" test -s "$WORK/core-talker/core"
     check "with the files it had loaded" bash -c "test -s '$WORK/core-talker/files.txt' && test -e '$WORK/core-talker/sysroot'\$(head -n 1 '$WORK/core-talker/files.txt')"
     if command -v gdb >/dev/null; then
@@ -167,7 +170,7 @@ case "$pattern" in
       deadline 120 gdb -q -batch -iex "set sysroot $WORK/core-talker/sysroot" -iex "set debuginfod enabled off" -ex bt "$program" "$WORK/core-talker/core" > gdb.txt 2>&1
       check "and gdb reads its stack, with the libraries it had" bash -c "grep -q '^#0 ' gdb.txt && ! grep -q 'Could not load shared library symbols' gdb.txt"
     fi ;;
-  *) check "a machine that keeps no core says so" grep -q "no core of talker" core.log ;;
+  *) check "a machine that keeps no core says so, and why" grep -Eq "no core of talker on [^:]+: .+" core.log ;;
 esac
 
 # Security on: the router and the ROS 2 nodes the release starts have the certificate of the
