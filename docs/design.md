@@ -14628,10 +14628,13 @@ command carries only the empty form.
 
 **How.**
 
-1. **Where they are looked for.** Under the directory the command runs in, and under the
+1. **Where they are looked for.** Under the directory the command runs in, under the
    workspace that is active (the parent of each entry of `COLCON_PREFIX_PATH`, where its
-   `src` is). `--from <dir>` looks only there.
-2. **What is looked at.** Directories, six levels deep at most, links not followed, without
+   `src` is), and under the directories the user's settings name (`profiles:`, 20.16).
+   `--from <dir>` looks only there.
+2. **What is looked at.** Directories, four levels deep at most (`src/<repository>/<robot>`
+   from the root of a workspace is three; the settings may say another depth), links not
+   followed, without
    what tools make (`build`, `install`, `log`, `target`, `.git`, `.pixi`, `node_modules`: the
    list `crom deploy` already skips packages with). A directory with a `crom.system.yaml` is a
    profile and nothing below it is looked at, as colcon does with a package: a deployment
@@ -14646,9 +14649,13 @@ command carries only the empty form.
    under it), and `custom`; a name that repeats is given as its paths. `--from <Tab>`
    completes directories. In the grammar the fixed list of names becomes a kind of word
    answered by the search, as `--target` is answered by the machines of the description:
-   the list, `--robot` and completion share one function and cannot disagree. Its cost is
-   that of the search, paid when the key is pressed and bounded by its depth; nothing is
-   kept between two presses. No other completion had names of its own: `crom shell`,
+   the list, `--robot` and completion share one function and cannot disagree. A key never
+   waits: completion gives the search 300 ms, and answers with what it found by then (`--list`
+   and `--robot` have no such limit: they look at everything, and say so when it took long).
+   Measured with the files in memory: 0.02 s under a workspace of 172 GB, 0.3 s six levels
+   deep under a directory of twenty workspaces (579 GB); the limit is for a disk that was
+   never read, or a network one. Nothing is kept between two presses. No other completion
+   had names of its own: `crom shell`,
    `crom run` and `crom env` complete the machines this user deployed to (the file of
    routers `crom deploy` writes, D-95), and `--target` and the processes come from the
    `crom.system.yaml` at hand.
@@ -14664,7 +14671,8 @@ command carries only the empty form.
    `pixi.toml` with ROS 2 and `rmw_zenoh_cpp`. It is the only text of a description in the
    command, and names no robot, driver or application.
 7. **`--distro`.** Any name: it goes into the channel of the `pixi.toml` of the empty form,
-   and `pixi lock` says whether that channel exists. No list in the command.
+   and `pixi lock` says whether that channel exists. No list in the command; the one used
+   when none is given, and the channel, are the user's settings (20.16).
 8. **What leaves the command.** The table of profiles, the Kobuki and Create 3 texts, the
    lidar fragments, the case that adds `irobot-create-msgs`, and the four names in the
    grammar and the help. The examples in the help name `robot`, not a robot.
@@ -14693,8 +14701,11 @@ of the names, and a deployment that works becomes a profile by being there.
   installs; it can be added later as one more place to look in, without changing the rest.
 - *A list fetched from the network.* A command that lists what is on this computer must not
   need a link, and what it would fetch is a repository the user can clone.
-- *A cache of what the search found, for completion.* It would answer with what is no longer
-  there; the search is bounded and fast enough to run at each press.
+- *A cache of what the search found, made again when asked.* It bounds the wait too, but it
+  answers with what was there when it was made: a deployment just cloned or written does
+  not show until the user remembers a command, and one removed still shows. The depth and
+  the time limit bound the wait with nothing to remember; the search is in the tenths of a
+  second where it was measured.
 
 **Tests.** The search (depth, what is skipped, nothing below a profile, links, the active
 workspace, `--from`); names that repeat; a file that does not read; the three lines replaced
@@ -14702,6 +14713,85 @@ with their comments kept, for one machine and for several; completion of `--robo
 paths for a name that repeats, with and without `--from`, in a directory with none) and of
 `--from`; the empty form unchanged; and the end to end test of the fake robot starting from a
 profile in a directory.
+
+### 20.16 The user's settings: `~/.config/crom/crom.yaml` (D-200)
+
+**Status.** Proposed.
+
+**The problem.** What `crom` takes for granted about where ROS 2 packages come from is in its
+sources: a closed list of distributions (`humble`, `jazzy`, `kilted`, `rolling`, which already
+lacks one), the channel `https://prefix.dev/robostack-<distro>`, the name of a ROS package
+there (`ros-<distro>-<package>`), and the distribution of a workspace read by looking for
+`robostack-` in its `pixi.toml`. Another channel (a mirror, one of a lab, a distribution
+RoboStack names otherwise) needs CROM changed. And the user has nowhere to say what is theirs
+to say: where their deployments are, which distribution they work with.
+
+**What.** One file of settings of the user, in YAML, in the directory `crom` already keeps
+what is the user's in (`$XDG_CONFIG_HOME/crom`, else `~/.config/crom`: the routers deployed
+to, the security material). `~/crom` is another thing: the root of the releases on a robot.
+
+```yaml
+# ~/.config/crom/crom.yaml: every key is optional.
+ros:
+  distro: kilted                                  # for a new pixi.toml, when --distro is not given
+  channel: "https://prefix.dev/robostack-{distro}"  # where the ROS 2 packages come from
+  package: "ros-{distro}-{package}"               # the name of a ROS package in that channel
+profiles:
+  dirs: [~/ros/crom_deployments]                  # more places to look for robot profiles in (20.15)
+  depth: 4
+```
+
+**How.**
+
+1. **Read by `crom-core`, with the YAML reader it has** (the one of `crom.system.yaml`): no
+   new dependency. `$CROM_CONFIG_FILE` names another file, as `$CROM_ROUTERS_FILE` does for
+   the routers.
+2. **Optional, and strict.** Without the file everything is as today: the defaults are
+   those values, in one place of the sources, as defaults and not as a list of what is
+   allowed. A key it does not know, or a value of the wrong kind, is an error that names the
+   file and the line: a setting misspelt is not a setting ignored.
+3. **`crom config`** prints what is in force, each value with where it comes from (the
+   file, a variable, the default), and the path of the file. `crom config --init` writes the
+   file with every key commented. Nothing else writes it.
+4. **What it decides, and what it does not.** It decides what `crom deploy init` writes in a
+   new `pixi.toml` and where profiles are looked for. **It does not decide how a deployment
+   that exists is built:** that is read from the workspace (its `pixi.toml` and `pixi.lock`),
+   so that two people deploying the same workspace send the same release. The channel and
+   the name of a package are therefore written by `init` into the workspace, in
+   `crom.system.yaml` (`ros: {channel:, package:}`, optional there too), and `crom deploy`
+   reads them from it; a workspace without them is read as today (the `robostack-<distro>`
+   channel of its `pixi.toml`).
+5. **No list of distributions anywhere.** A distribution is a name put into the channel;
+   `pixi lock` says whether it exists.
+
+**Why.** Facts about the world outside CROM (which distributions exist, who packages them)
+change without CROM changing: they are data with a default, not code. One file, in the place
+the user's things already are, in the format the user already writes for CROM.
+
+**Rules.**
+- A setting of the user never changes what a described workspace deploys: what decides a
+  release is in the workspace.
+- One file and one reader; a tool that needs a new general setting adds a key here, with its
+  default and its line in `crom config`, not a file or a variable of its own.
+- The file holds no secret and nothing a program writes: keys, routers and state stay where
+  they are.
+
+**Rejected.**
+- *A `~/crom` directory on this computer.* That name is the root of the releases on a robot;
+  the user's settings follow the XDG directories, where the routers and the security material
+  already are.
+- *TOML or JSON.* A second format for the user, and a second reader, for nothing YAML does
+  not give here.
+- *Everything in the user's file, the channel a deployment is built with included.* The same
+  workspace would deploy differently for two users.
+- *Settings by environment variable only.* Not seen, not shared, and lost with the terminal;
+  the variables that exist name directories and files, and stay.
+
+**Tests.** No file, an empty one, each key alone; an unknown key and a wrong kind, with the
+line; `$CROM_CONFIG_FILE`; `crom config` and where each value comes from; `init` with a
+channel and a distribution of the settings, and with `--distro`; a workspace whose
+`crom.system.yaml` names a channel and a package name deployed to the fake robot; one
+without them, as today.
 
 ## 21. Security
 
@@ -17026,3 +17116,4 @@ When you add a decision, add its row.
 | D-197 | 10.13 A robot keeps its own clock, whatever it says | 10.9, 10.10, D-27, D-28, D-117, D-149 |
 | D-198 | 7.16 Types made where they are used, from the ROS 2 package itself | 7.5, 7.15, 17.2, D-136, D-194 |
 | D-199 | 20.15 Robot profiles are read from the workspace, not compiled in | 20.8, D-75, D-94, D-95 |
+| D-200 | 20.16 The user's settings: `~/.config/crom/crom.yaml` | 20.8, 20.12, 20.15, D-95, D-141 |
