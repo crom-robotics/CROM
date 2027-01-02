@@ -1448,6 +1448,11 @@ fn metric_num(scn: &mut Scn, name: &str, v: &Value, field: &str) {
     scn.metric(name, Value::Num(f64_of(v, field)));
 }
 
+// Whether the kernel bounds a wake-up (PREEMPT_RT says so here): where a late cycle is judged.
+fn realtime_kernel() -> bool {
+    std::fs::read_to_string("/sys/kernel/realtime").is_ok_and(|v| v.trim() == "1")
+}
+
 // The deadline of a real-time cycler, against what the kernel alone allows.
 fn judge_rt(scn: &mut Scn, label: &str, s: &Value, kernel: Option<&Kernel>, priority: i32, cpu: usize) {
     let (rt, m) = (rt_of(s), measured(s));
@@ -1481,9 +1486,10 @@ fn judge_rt(scn: &mut Scn, label: &str, s: &Value, kernel: Option<&Kernel>, prio
     let name = format!("{label}: no late cycle where real time is granted");
     if late == 0 {
         scn.check(&name, true, numbers);
-    } else if limited {
-        // Not CROM's to pass or fail: the kernel alone went past the slack.
-        let detail = format!("KERNEL-LIMITED, not judged: {numbers}; late cycles: {}", listed(&m, "worst"));
+    } else if limited || !realtime_kernel() {
+        // Not CROM's to pass or fail: the kernel alone went past the slack, or bounds no wake-up.
+        let why = if limited { "KERNEL-LIMITED" } else { "NO REAL-TIME KERNEL" };
+        let detail = format!("{why}, not judged: {numbers}; late cycles: {}", listed(&m, "worst"));
         println!("scenario {}: {label}: {detail}", scn.name);
         scn.untested.push(format!("{label}: {detail}"));
     } else {

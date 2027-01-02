@@ -298,9 +298,9 @@ pub fn parse_job(said: &str) -> Option<JobState> {
     match first {
         "running" | "starting" => Some(JobState::Running(rest)),
         "lost" => Some(JobState::Lost),
+        // An exit that could not be written (a full disk leaves it empty): ended, nobody knows how.
         _ => {
-            let code = first.strip_prefix("exit=")?.trim().parse().ok()?;
-            Some(JobState::Ended(code, rest))
+            Some(first.strip_prefix("exit=")?.trim().parse().map_or(JobState::Lost, |code| JobState::Ended(code, rest)))
         }
     }
 }
@@ -411,7 +411,9 @@ fn poll_job(
                 return Ok(Output { code: Some(code), stdout: out, stderr: String::new(), timed_out: false })
             }
             Some(JobState::Lost) => {
-                return Err(format!("{name} ended on the machine without saying how: did it start again?"))
+                return Err(format!(
+                    "{name} ended on the machine without saying how: did it start again, or is its disk full?"
+                ))
             }
             Some(JobState::Running(far)) => {
                 unanswered = 0;

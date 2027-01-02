@@ -1859,6 +1859,11 @@ fn a_dead_sealed_writer_leaves_a_link_that_is_cleaned_and_replaced() {
     assert!(matches!(Reader::connect(dir.path(), "/s", &HASH), Err(Error::NotFound)));
     assert!(remove_stale(dir.path(), "/s").unwrap(), "a dead writer is cleaned");
     assert!(std::fs::symlink_metadata(&path).is_err());
+    // Killed as it closed: only the link of its history is left (D-195), of a dead process.
+    let history = crate::history::history_path(dir.path(), "/s").unwrap();
+    std::os::unix::fs::symlink(format!("/proc/{}/fd/4", dead_pid()), &history).unwrap();
+    assert!(remove_stale(dir.path(), "/s").unwrap(), "a history left by the dead is cleaned");
+    assert!(std::fs::symlink_metadata(&history).is_err());
     // And a new writer takes the name, with the link there or not.
     std::os::unix::fs::symlink(format!("/proc/{}/fd/3", dead_pid()), &path).unwrap();
     let mut w = slot(&dir, 1);

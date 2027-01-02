@@ -1422,6 +1422,9 @@ fn what_came_from_outside_is_published_and_what_its_clock_taught_is_said_once() 
             crom_out_set_outside(out, null(), 0, gid.as_ptr(), wall(), null_mut(), null_mut()),
             CROM_ERR_ARGUMENT
         );
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_out_destroy(stamped);
         crom_component_destroy(component);
     }
 }

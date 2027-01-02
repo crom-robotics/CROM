@@ -22,13 +22,14 @@
 # Usage: tools/sanitizers.sh [address|thread]...   (both by default)
 # Needs: nightly with rust-src, gcc/g++ with libasan, libubsan and libtsan, the sources of
 # googletest (/usr/src/googletest, Ubuntu's googletest), ROS sourced (message types to
-# generate the C++ headers from). CROM_SANITIZER_TARGET: where to build (crom/target-san).
+# generate the C++ headers from). CROM_SANITIZER_TARGET: where to build (crom/target/san, which
+# `crom deploy` does not send).
 # Suppressions: tools/sanitizers/*.supp, each entry with why it is not CROM's.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/crom"
 host="$(rustc +nightly -vV | sed -n 's/^host: //p')"
-base="${CROM_SANITIZER_TARGET:-$root/crom/target-san}"
+base="${CROM_SANITIZER_TARGET:-$root/crom/target/san}"
 gtest="${GTEST_SOURCES:-/usr/src/googletest/googletest}"
 modes=("$@")
 [ ${#modes[@]} -gt 0 ] || modes=(address thread)

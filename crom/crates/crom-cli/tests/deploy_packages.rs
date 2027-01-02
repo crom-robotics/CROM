@@ -489,7 +489,9 @@ fn a_long_step_runs_apart_from_its_session_and_leaves_how_it_ended() {
     zombie.wait().unwrap();
     // Nothing that reads, nothing believed.
     assert_eq!(remote::parse_job(""), None);
-    assert_eq!(remote::parse_job("exit=x\n"), None);
+    // An exit code that could not be written (a full disk): ended without saying how.
+    assert_eq!(remote::parse_job("exit=\n"), Some(remote::JobState::Lost));
+    assert_eq!(remote::parse_job("exit=x\n"), Some(remote::JobState::Lost));
     assert_eq!(remote::parse_job("hello\n"), None);
     let _ = std::fs::remove_dir_all(&root);
 }
