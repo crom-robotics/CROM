@@ -2607,6 +2607,122 @@ target_link_libraries(my_node crom::crom crom::sensor_msgs)
 - A guard in `one_way.sh`: no `package.xml` or `CMakeLists.txt` names a `crom_<pkg>`
   companion again.
 
+### 7.16 Types made where they are used, from the ROS 2 package itself (D-198)
+
+**Status.** Proposed (fmrico 2027-01-02), not implemented. It replaces 7.15 (D-194) and the
+principle of 7.5 (D-63); both stay as written until this one is done.
+
+**The problem.** To use `sensor_msgs` a package depends today on `crom_ros_interfaces`, a
+package that exists only to hold the CROM types of 22 ROS 2 packages:
+
+- It is not what a ROS 2 programmer expects. Who uses `sensor_msgs` depends on
+  `sensor_msgs`.
+- It is a closed list. A 23rd package (a driver's, a vendor's) needs a small package of the
+  user's to make its types, and so does every interface package of one's own.
+- It makes every type of every package in every language, whatever the workspace uses.
+- `DEPENDS` has to be written by hand, exactly, for a fact the generator already knows.
+
+**Decision.** There is no package of types. A package **depends on the ROS 2 interface
+package it uses** and asks for its types in its `CMakeLists.txt`; they are made in its own
+build tree, in the language of the target, with everything they contain.
+
+```xml
+<depend>crom_cpp</depend>
+<depend>sensor_msgs</depend>
+<depend>nav_msgs</depend>
+```
+
+```cmake
+find_package(crom_cpp REQUIRED)
+add_executable(my_node src/my_node.cpp)
+crom_interfaces(my_node sensor_msgs nav_msgs)
+```
+
+1. **One function, `crom_interfaces(<target> [PUBLIC|PRIVATE] <package>...)`**, in
+   `crom_idl`. It runs the generator for each package named and for the packages their
+   types contain (the generator says which: nobody writes `DEPENDS`), and gives the target
+   the headers. Nothing changes in a program's code: `crom/<pkg>/msg/<type>.hpp`,
+   `crom::<pkg>::msg::<Type>`, and `crom/ros/<pkg>/...` for the conversions (7.6).
+2. **Only the language of the target.** A C++ target gets headers and nothing else. Rust:
+   `crom_cargo_args()` makes the crates `crom_<pkg>` that the `Cargo.toml` of the program
+   names, and those they contain, in the build tree; there is nothing to declare in CMake.
+   Ada keeps `crom_ada_add_executable(... TYPES ...)`, which already works this way.
+   Python and TypeScript build their types at run time, as now. So every language follows
+   one principle: **the ROS 2 package is the only source, and the types are made where they
+   are used.**
+3. **A library that shows CROM types in its own headers says `PUBLIC`**, as with
+   `target_link_libraries`. The headers are then installed with the library
+   (`include/<project>/crom_interfaces`) and whoever links it has them, with no call of
+   its own. `PRIVATE`, the default, keeps them in the build tree.
+4. **A package of one's own interfaces does nothing for CROM.** It is a ROS 2 interface
+   package like any other, and whoever uses it names it in `crom_interfaces()`. A package
+   that uses its own definitions names itself (`crom_interfaces(my_node ${PROJECT_NAME})`),
+   and they are read from its sources, as now.
+5. **`crom_ros_interfaces` and `crom_interface_package()` go.** The release is 9 packages
+   per distribution: `crom`, `crom_cpp`, `crom_py`, `crom_idl`, `crom_ros2`, `crom_ada`,
+   `crom_ts`, `crom_manager`, `crom_dds_bridge`. `crom_cpp_generate_for_tests` goes too if
+   the function can be used by the tests of `crom_cpp` (to be checked: `crom_idl` depends on
+   `crom_cpp` today).
+
+**Two copies of one type.** This is why D-63 and D-194 rejected generating in every package:
+"a type generated twice in two packages is two types to a compiler". What holds in each
+language:
+
+- **C++.** The types are headers only, and every copy has the same path, the same namespace
+  and the same text: to the compiler and the linker they are one type, as any header-only
+  library included by two libraries is. Two copies differ only if they were made by two
+  versions of the generator that lay a type out differently, or from two versions of the
+  ROS 2 package. The second is ROS 2's own hazard, and the type hash already refuses it on
+  the wire. The first is closed here: the generated types are in an inline namespace that
+  carries the number of the generator's layout (`crom::sensor_msgs::msg::v1::LaserScan`,
+  written `crom::sensor_msgs::msg::LaserScan`). Two libraries built with different layouts
+  do not link, with a symbol that names both; they never run with two shapes of one type.
+  The number changes only when the generated C++ of an unchanged definition changes shape.
+- **Rust.** Libraries are installed as source and built by the program that uses them, in
+  one cargo build with one set of crates: the crates are made once per program, by
+  `crom_cargo_args()`. There is never a second copy.
+- **Ada.** Per program already.
+
+**Cost.** The generator takes under 10 ms for a package (`sensor_msgs`, `nav_msgs`,
+`visualization_msgs` measured, C++ and Rust). It runs at configure time and on every build,
+and rewrites no header that did not change, as now. Compiling is what it was: the headers
+are compiled by whoever includes them.
+
+**Rejected.**
+- **Keeping `crom_ros_interfaces` and adding the function for the rest**: two ways to get a
+  type, and the question of which one made `sensor_msgs` for a given library.
+- **Only the types named** (`crom_interfaces(my_node TYPES sensor_msgs/msg/LaserScan)`): less
+  to generate, at no measurable gain, and a list to keep up with every `#include`.
+- **A cache of generated types shared by the packages of a workspace**: it saves
+  milliseconds and adds a place where a stale header can hide.
+- **A generator of rosidl** (`rosidl_generator_crom`): as in 7.15, after 1.0.
+
+**What changes.**
+- `crom_idl`: `crom_interfaces()` replaces `crom_interface_package()`; `crom_cargo_args()`
+  (`crom`) makes the crates it used to find.
+- The C++ generator: the inline namespace of the layout.
+- `crom_ros_interfaces` is removed, with its tests, its conda recipe and its place in the
+  release lists.
+- Every package that uses it: `crom_dds_bridge` (tests), `crom_acceptance`,
+  `crom_guide_test`, `crom_matrix`, `crom_bench`, `crom_examples`, `crom_deployments` (its
+  `.repos` bring nothing else) and the 15 packages of the EasyNav port. Each replaces
+  `<depend>crom_ros_interfaces</depend>` by the ROS 2 packages it uses, and
+  `target_link_libraries(... crom::<pkg>)` by `crom_interfaces(...)`.
+- The documentation: 7.5, 7.15, 17.2, the guide, the site, the READMEs.
+
+**Tests.**
+- A package that depends only on `crom_cpp` and `sensor_msgs` builds and runs, in C++ and in
+  Rust, from a clean workspace.
+- A library with `PUBLIC` types and a program of another package that links it and calls
+  `crom_interfaces()` for the same package: one type, it builds, links and runs.
+- Two objects built with different layout numbers do not link (a broken variant, on purpose).
+- A ROS 2 package CROM never heard of (one of the test's own) works with no package in
+  between; so does one whose types contain types of another of the user's.
+- A package that is not installed, or not in `package.xml`, stops the configuration with its
+  name and what to add.
+- A guard in `one_way.sh`: nothing names `crom_ros_interfaces` or `crom_interface_package`.
+- The examples in every language and the EasyNav port build and pass as before.
+
 ## 8. The execution model
 
 The execution model is the first of the things CROM contributes: a component does not react to callbacks, it runs a **step** once per **cycle**, at a declared rate, on a fixed picture of its inputs, under contracts (freshness, deadline) that the core enforces and reports. The approach throughout is that the user **declares** and the core **derives**: the user never picks a priority number, never creates a thread, never writes a mutex, and never programs the check for stale data.
