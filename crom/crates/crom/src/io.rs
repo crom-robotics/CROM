@@ -163,10 +163,40 @@ struct Source {
     // history), and where its writer was when the drain began.
     head: Option<Event>,
     end: u64,
-    // With a history: the last message a drain handed out as its latest value, the history
-    // not there yet (its writer sets the slot first, then its history: the ones before it
-    // are there). Overwritten in the history, it is not counted lost (D-171).
-    handed: u64,
+    // With a history: the messages a drain handed out as its latest value, the history not
+    // there yet (its writer sets the slot first, then its history), until its history passes
+    // them. Overwritten in the history, they are not counted lost (D-171).
+    handed: Handed,
+}
+
+// The numbers handed out as the latest value that a history did not pass yet (0: none). More
+// than one only when a history overwrote the earlier ones as it was read, drain after drain:
+// past HANDED of them the oldest is forgotten, and counted lost if its history overwrote it.
+#[derive(Debug, Default, Clone, Copy)]
+struct Handed([u64; HANDED]);
+
+const HANDED: usize = 4;
+
+impl Handed {
+    fn add(&mut self, seq: u64) {
+        let at = self.0.iter().position(|&h| h == 0).or_else(|| (0..HANDED).min_by_key(|&i| self.0[i]));
+        if let Some(at) = at {
+            self.0[at] = seq;
+        }
+    }
+
+    // How many of the `lost` numbers just before `seq` were handed out; forgets what the
+    // history passed with it.
+    fn passed(&mut self, seq: u64, lost: u64) -> u64 {
+        let first = seq.saturating_sub(lost);
+        let among = self.0.iter().filter(|&&h| h != 0 && h >= first && h < seq).count() as u64;
+        for h in &mut self.0 {
+            if *h <= seq {
+                *h = 0;
+            }
+        }
+        among
+    }
 }
 
 // One message of a drain: when it was published, and whether its bytes are held by the
@@ -214,11 +244,10 @@ impl Source {
         else {
             return Lost::default();
         };
-        let latest = *handed;
         let mut lost_here = Lost::default();
         while let Some(past) = history.next_before(*end) {
-            // What it lost just before this one, but for the one handed out as the latest value.
-            let gap = past.lost - u64::from(latest != 0 && latest < past.seq && latest >= past.seq - past.lost);
+            // What it lost just before this one, but for those handed out as the latest value.
+            let gap = past.lost - handed.passed(past.seq, past.lost);
             lost_here.add(gap, past.lost_upstream);
             if past.seq <= *taken || past.seq == *declined {
                 // Said with the next message of its writer that comes out.
@@ -782,7 +811,7 @@ impl Sources {
                     joined: at,
                     head: None,
                     end: 0,
-                    handed: 0,
+                    handed: Handed::default(),
                 };
                 if unseen {
                     delta.dropped.push(source);
@@ -1033,7 +1062,7 @@ impl Sources {
             if event.from_history {
                 lost_now.merge(self.list[index].advance(check, &mut refusals));
             } else if self.list[index].history.is_some() {
-                self.list[index].handed = event.seq;
+                self.list[index].handed.add(event.seq);
             }
             match result {
                 None => self.list[index].lost = lost,

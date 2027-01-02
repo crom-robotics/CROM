@@ -203,6 +203,57 @@ fn the_latest_value_a_drain_took_before_its_history_had_it_is_not_lost() {
     assert_eq!(got.last().map(|g| g.0), Some(12));
 }
 
+// Two drains in a row took the latest value before its history had it, and the history
+// never showed the first one to the reader (overwritten as it was read: here, never pushed):
+// neither is counted lost (D-171).
+#[test]
+fn two_latest_values_taken_before_their_history_had_them_are_not_lost() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let hash = crom_idl::Registry::new({
+        let mut s = MemorySource::new();
+        s.insert(TEXT, "string data");
+        s
+    })
+    .description(TEXT)
+    .unwrap()
+    .hash();
+    let slot = crom_shm::slot_name("/twice", "99-0").unwrap();
+    let mut w = crom_shm::Writer::create(&t.dir, &slot, &hash.0, crom_shm::WriterConfig::new(64, 4)).unwrap();
+    let history = crom_shm::HistoryWriter::create(&crom_shm::history_path(&t.dir, &slot).unwrap(), 32, 4).unwrap();
+    let mut publish = |n: u64, kept: bool| {
+        let mut bytes = Vec::new();
+        text(n).encode(&mut bytes).unwrap();
+        assert_eq!(w.set(&bytes, n as i64).unwrap(), n);
+        let mono = w.written_at();
+        let written = crom_shm::Written { mono, meta: w.header_check(n, mono), skipped: w.skipped() };
+        if kept {
+            history.push_checked(&bytes, n, n as i64, crom::integrity::Check::NONE, written).unwrap();
+        }
+    };
+    publish(1, true);
+    let mut input = c.connect_in_bytes("/twice", TEXT, Options::default()).unwrap();
+    let mut got = Vec::new();
+    input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
+    for n in [2, 3] {
+        publish(n, false);
+        input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
+    }
+    assert_eq!(got, [(1, 0), (2, 0), (3, 0)]);
+    // What its history shows next comes after both: nothing was lost.
+    publish(4, true);
+    got.clear();
+    input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
+    assert_eq!((got, input.lost()), (vec![(4, 0)], 0));
+    // And what it really lost after them is counted whole.
+    publish(5, false);
+    publish(6, false);
+    publish(7, true);
+    let mut got = Vec::new();
+    input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
+    assert_eq!((got, input.lost()), (vec![(7, 2)], 2));
+}
+
 #[test]
 fn what_a_drain_could_not_say_with_a_refused_message_it_says_with_the_next_one() {
     let t = TestDomain::new();
