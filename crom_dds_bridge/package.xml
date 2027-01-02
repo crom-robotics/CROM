@@ -20,7 +20,6 @@
   <test_depend>rmw_fastrtps_cpp</test_depend>
   <test_depend>rmw_cyclonedds_cpp</test_depend>
   <test_depend>std_msgs</test_depend>
-  <test_depend>crom_ros_interfaces</test_depend>
   <test_depend>geometry_msgs</test_depend>
 
   <export>

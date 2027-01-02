@@ -23,12 +23,12 @@ install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(std_msgs REQUIRED)
-  find_package(crom_ros_interfaces REQUIRED)
   ament_add_gtest(test_bridge test/test_bridge.cpp
     TIMEOUT 120
     ENV RMW_IMPLEMENTATION=rmw_fastrtps_cpp)
   target_include_directories(test_bridge PRIVATE include)
-  target_link_libraries(test_bridge crom::crom crom::std_msgs rclcpp::rclcpp rmw::rmw ${std_msgs_TARGETS})
+  target_link_libraries(test_bridge crom::crom rclcpp::rclcpp rmw::rmw ${std_msgs_TARGETS})
+  crom_interfaces(test_bridge std_msgs)
 
   # The same over CycloneDDS, which names the publisher of a message otherwise than its
   # graph does; on this machine only.

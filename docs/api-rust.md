@@ -221,8 +221,8 @@ A message larger than the capacity is refused with `Error::TooLarge`, and nothin
 
 ## Messages
 
-The types of a package of ROS 2 interfaces are the crate `crom_<package>`, generated once by
-the package that gives them to C++ too: `crom_ros_interfaces` for the usual ones. Renamed in
+The types of a package of ROS 2 interfaces are the crate `crom_<package>`, made when your
+package is built, from the ROS 2 package it depends on. Renamed in
 `Cargo.toml`, a program uses them with the names of ROS 2: `sensor_msgs::msg::LaserScan`,
 `example_interfaces::srv::AddTwoInts` with `AddTwoInts_Request` and `AddTwoInts_Response`,
 `example_interfaces::action::Fibonacci` with `Fibonacci_Goal`, `Fibonacci_Result` and
@@ -242,22 +242,24 @@ What a package writes decides the name its code uses:
 | `sensor_msgs = { package = "crom_sensor_msgs", version = "0.0.1" }` | `sensor_msgs::msg::LaserScan` (as in ROS 2) |
 | `crom_sensor_msgs = "0.0.1"` | `crom_sensor_msgs::msg::LaserScan` |
 
-Either way the package also says `<depend>crom_ros_interfaces</depend>` in its `package.xml`,
-and its `CMakeLists.txt` finds it before asking for the arguments of cargo:
+Either way the package says `<depend>sensor_msgs</depend>` in its `package.xml`, as a ROS 2
+package would, and its `CMakeLists.txt` asks for the arguments of cargo:
 
 ```cmake
 find_package(crom REQUIRED)
-find_package(crom_ros_interfaces REQUIRED)
 crom_cargo_args(MY_CARGO_ARGS)
 ```
 
+`crom_cargo_args()` reads the `Cargo.toml`, makes in the build tree the crates it names and
+those they contain, and points cargo at them. A crate of a package that is not in
+`package.xml` stops the configuration, with the line to add.
+
 The crate keeps its own name (`crom_sensor_msgs`), so it never clashes with another crate of
-those types, such as one of rclrs. The build of the package (`crom_cargo_args()` in CMake)
-points cargo at the crates its `Cargo.toml` uses, renamed or not; with cargo alone, `.cargo/config.toml` patches each crate to
-`install/crom_ros_interfaces/share/crom_ros_interfaces/cargo/crom_<package>` (or the share of the
-package of yours that made it), also those the ones used contain. An
-interface package of yours calls `crom_interface_package(${PROJECT_NAME} ...)` and gets its
-crate the same way. The types implement `crom::Message`, carry the constants and defaults of
+those types, such as one of rclrs. With cargo alone, make the crates with
+`crom generate rust --out <dir>/crom_<package> --package <package>` (it prints the packages
+its types contain, which need theirs too) and patch each one in `.cargo/config.toml`;
+`tools/interfaces.sh` of `crom_examples` does it for a whole `Cargo.toml`. An interface
+package of yours needs nothing for CROM: whoever uses it names it the same way. The types implement `crom::Message`, carry the constants and defaults of
 the definition, and are the same messages ROS 2 nodes exchange; a service type implements
 `crom::Service`, an action type `crom::Action`.
 

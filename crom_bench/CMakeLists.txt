@@ -17,7 +17,6 @@ find_package(crom REQUIRED)
 # The C++ API
 find_package(crom_cpp REQUIRED)
 # The CROM types of sensor_msgs, generated once by its companion package
-find_package(crom_ros_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 
@@ -48,7 +47,8 @@ install(PROGRAMS
 # The same programs with the C++ API: crom_bench_pub_cpp, crom_bench_sub_cpp
 foreach(role pub sub)
   add_executable(crom_bench_${role}_cpp cpp/crom_bench_${role}.cpp)
-  target_link_libraries(crom_bench_${role}_cpp crom::crom crom::sensor_msgs)
+  target_link_libraries(crom_bench_${role}_cpp crom::crom)
+  crom_interfaces(crom_bench_${role}_cpp sensor_msgs)
   install(TARGETS crom_bench_${role}_cpp DESTINATION lib/${PROJECT_NAME})
 endforeach()
 

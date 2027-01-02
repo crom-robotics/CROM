@@ -50,6 +50,158 @@ get_filename_component(_crom_bin "${crom_DIR}/../../../bin" ABSOLUTE)
 find_program(CROM_EXECUTABLE crom HINTS "${_crom_bin}")
 unset(_crom_bin)
 
+# Where the definitions of interface packages are looked for: the prefixes this package is
+# built against (in a build for another platform the environment does not say them), then
+# those of the environment. Its own interfaces are not installed yet: read from its sources,
+# found where an installed package would have them.
+function(_crom_interface_prefixes package out)
+  string(REPLACE ";" ":" prefixes "${CMAKE_PREFIX_PATH}")
+  set(ament "${prefixes}:$ENV{AMENT_PREFIX_PATH}")
+  if(package STREQUAL PROJECT_NAME)
+    set(own "${CMAKE_CURRENT_BINARY_DIR}/crom_interfaces/own")
+    file(MAKE_DIRECTORY "${own}/share")
+    file(CREATE_LINK "${CMAKE_CURRENT_SOURCE_DIR}" "${own}/share/${package}" SYMBOLIC)
+    set(ament "${own}:${ament}")
+  endif()
+  set(${out} "${ament}" PARENT_SCOPE)
+endfunction()
+
+# An interface package a package names has to be in its package.xml: what builds here from
+# an environment that happens to have it would not build from a clean one.
+function(_crom_interface_declared package by)
+  if(package STREQUAL PROJECT_NAME OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/package.xml")
+    return()
+  endif()
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/package.xml" manifest)
+  if(NOT manifest MATCHES "<(depend|build_depend|test_depend)[^>]*>[ \t\r\n]*${package}[ \t\r\n]*<")
+    message(FATAL_ERROR "${by}: '${package}' is not in package.xml: add <depend>${package}</depend>")
+  endif()
+endfunction()
+
+# crom_interfaces(<target> [PUBLIC|PRIVATE] <interface_package>...)
+#
+# Gives <target> the CROM types of packages of ROS 2 interfaces: of every message, service
+# and action of each package named, and of the packages their types contain (D-198). They
+# are made here, in the build tree of this package, from the definitions the ROS 2 package
+# installed; the package.xml depends on the ROS 2 package itself, as with rclcpp:
+#
+#   <depend>sensor_msgs</depend>
+#
+#   add_executable(my_node src/my_node.cpp)
+#   target_link_libraries(my_node crom::crom)
+#   crom_interfaces(my_node sensor_msgs nav_msgs)
+#
+#   #include "crom/sensor_msgs/msg/laser_scan.hpp"     // crom::sensor_msgs::msg::LaserScan
+#
+# With rclcpp in the same program, "crom/ros/sensor_msgs/msg/laser_scan.hpp" adds
+# crom::to_ros() and crom::from_ros() to go to and from the type of ROS 2 (D-93).
+#
+# PRIVATE (the default): the headers are for the sources of <target>. PUBLIC: the headers of
+# <target> show these types, so they are installed with it and whoever links it has them.
+# A package that uses its own definitions names itself (${PROJECT_NAME}).
+#
+# This is for C++. Rust: crom_cargo_args() makes the crates the Cargo.toml names. Ada:
+# crom_ada_add_executable(... TYPES ...).
+function(crom_interfaces target)
+  set(packages ${ARGN})
+  set(scope PRIVATE)
+  if(packages)
+    list(GET packages 0 first)
+    if(first STREQUAL "PUBLIC" OR first STREQUAL "PRIVATE")
+      set(scope ${first})
+      list(REMOVE_AT packages 0)
+    endif()
+  endif()
+  if(NOT TARGET ${target})
+    message(FATAL_ERROR "crom_interfaces: '${target}' is not a target")
+  endif()
+  if(NOT packages)
+    message(FATAL_ERROR "crom_interfaces(${target}): no interface package given")
+  endif()
+  if(NOT CROM_EXECUTABLE)
+    message(FATAL_ERROR "crom_interfaces(${target}): the crom command was not found")
+  endif()
+  # One place for the project: a package made for one target is there for the others.
+  set(dir "${CMAKE_CURRENT_BINARY_DIR}/crom_interfaces/cpp")
+  foreach(package ${packages})
+    _crom_interface_declared(${package} "crom_interfaces(${target})")
+  endforeach()
+  set(pending ${packages})
+  set(given "")
+  while(pending)
+    list(POP_FRONT pending package)
+    if(package IN_LIST given)
+      continue()
+    endif()
+    list(APPEND given ${package})
+    get_property(made DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY CROM_INTERFACES_OF_${package} SET)
+    if(NOT made)
+      _crom_interface_prefixes(${package} ament)
+      set(generate ${CMAKE_COMMAND} -E env "AMENT_PREFIX_PATH=${ament}"
+        ${CROM_EXECUTABLE} generate cpp --out ${dir} --package ${package})
+      # Now, so that a package that is not there stops the configuration with its reason...
+      execute_process(COMMAND ${generate}
+        RESULT_VARIABLE result OUTPUT_VARIABLE contains ERROR_VARIABLE error
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+      if(NOT result EQUAL 0)
+        message(FATAL_ERROR "crom_interfaces(${target}): ${package}: ${error}")
+      endif()
+      if(error)
+        # What cannot be generated (said once, here) is left out; the rest is there.
+        string(STRIP "${error}" error)
+        message(STATUS "crom_interfaces(${target}): ${package}: ${error}")
+      endif()
+      separate_arguments(contains)
+      # ...and on every build, so that a changed definition is picked up. Headers that do
+      # not change are not rewritten, so nothing is compiled again for them.
+      add_custom_target(crom_interfaces_of_${package}
+        COMMAND ${generate} --quiet
+        COMMENT "Generating the CROM types of ${package}"
+        VERBATIM)
+      set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY CROM_INTERFACES_OF_${package} "${contains}")
+    endif()
+    get_property(contains DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY CROM_INTERFACES_OF_${package})
+    list(APPEND pending ${contains})
+    add_dependencies(${target} crom_interfaces_of_${package})
+  endwhile()
+  get_target_property(kind ${target} TYPE)
+  set(installed "$<INSTALL_INTERFACE:include/${PROJECT_NAME}/crom_interfaces>")
+  if(kind STREQUAL "INTERFACE_LIBRARY")
+    target_include_directories(${target} INTERFACE "$<BUILD_INTERFACE:${dir}>")
+    if(scope STREQUAL "PUBLIC")
+      target_include_directories(${target} INTERFACE "${installed}")
+    endif()
+  elseif(scope STREQUAL "PUBLIC")
+    target_include_directories(${target} PUBLIC "$<BUILD_INTERFACE:${dir}>" "${installed}")
+  else()
+    target_include_directories(${target} PRIVATE "${dir}")
+  endif()
+  # Installed once, with what the whole project made: the same text wherever it is.
+  get_property(installs DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY CROM_INTERFACES_INSTALLED SET)
+  if(scope STREQUAL "PUBLIC" AND NOT installs)
+    install(DIRECTORY ${dir}/ DESTINATION include/${PROJECT_NAME}/crom_interfaces)
+    set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY CROM_INTERFACES_INSTALLED TRUE)
+  endif()
+endfunction()
+
+# The Rust crate crom_<package> of an interface package (D-136), made in the build tree of
+# this package; says where it is.
+function(_crom_interface_crate package out)
+  set(crate "${CMAKE_CURRENT_BINARY_DIR}/crom_interfaces/rust/crom_${package}")
+  get_property(made DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY CROM_INTERFACE_CRATE_OF_${package} SET)
+  if(NOT made)
+    _crom_interface_prefixes(${package} ament)
+    set(generate ${CMAKE_COMMAND} -E env "AMENT_PREFIX_PATH=${ament}"
+      ${CROM_EXECUTABLE} generate rust --out ${crate} --package ${package} --quiet)
+    execute_process(COMMAND ${generate} RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+    if(NOT result EQUAL 0)
+      message(FATAL_ERROR "crom_cargo_args: the Rust crate of ${package}: ${error}")
+    endif()
+    set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY CROM_INTERFACE_CRATE_OF_${package} TRUE)
+  endif()
+  set(${out} "${crate}" PARENT_SCOPE)
+endfunction()
+
 # crom_cargo_args(<variable>): cargo arguments to build against the installed CROM crates.
 function(crom_cargo_args variable)
   if(NOT CARGO_EXECUTABLE)
@@ -62,42 +214,34 @@ function(crom_cargo_args variable)
     "--config" "source.crom-vendor.directory=\"${crom_CARGO_DIR}/vendor\""
     "--config" "patch.crates-io.crom.path=\"${crom_CARGO_DIR}/crates/crom\"")
   # The crates of interface packages (crom_<package>, D-136) that the Cargo.toml of this
-  # package uses, and those they use, from the sources their packages installed: only those,
-  # as a patch that is not used is written into Cargo.lock.
-  get_property(crates GLOBAL PROPERTY CROM_INTERFACE_CRATES)
-  foreach(crate ${crates})
-    string(REPLACE "=" ";" parts "${crate}")
-    list(GET parts 0 name)
-    list(GET parts 1 path)
-    set(_crom_crate_${name} "${path}")
-  endforeach()
+  # package uses, and those they use, made here from the definitions of the ROS 2 packages
+  # (D-198): only those, as a patch that is not used is written into Cargo.lock.
   # Named as they are (`crom_std_msgs = "..."`) or renamed (`std_msgs = { package = "crom_std_msgs", ... }`).
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml" wanted REGEX "^crom_[A-Za-z0-9_]+ *=|package *= *\"crom_")
   set(pending "")
   foreach(line ${wanted})
-    if(line MATCHES "package *= *\"(crom_[A-Za-z0-9_]+)\"")
+    if(line MATCHES "package *= *\"crom_([A-Za-z0-9_]+)\"")
       list(APPEND pending ${CMAKE_MATCH_1})
-    elseif(line MATCHES "^(crom_[A-Za-z0-9_]+)")
+    elseif(line MATCHES "^crom_([A-Za-z0-9_]+)")
       list(APPEND pending ${CMAKE_MATCH_1})
     endif()
   endforeach()
+  foreach(package ${pending})
+    _crom_interface_declared(${package} "crom_cargo_args: Cargo.toml uses crom_${package}")
+  endforeach()
   set(patched "")
   while(pending)
-    list(POP_FRONT pending name)
-    if(name IN_LIST patched)
+    list(POP_FRONT pending package)
+    if(package IN_LIST patched)
       continue()
     endif()
-    if(NOT DEFINED _crom_crate_${name})
-      message(FATAL_ERROR "crom_cargo_args: Cargo.toml uses ${name}: find_package() the package that "
-        "has it before crom_cargo_args() (crom_ros_interfaces for the usual ROS 2 interfaces), and "
-        "<depend> on it in package.xml")
-    endif()
-    list(APPEND patched ${name})
-    list(APPEND ${variable} "--config" "patch.crates-io.${name}.path=\"${_crom_crate_${name}}\"")
-    file(STRINGS "${_crom_crate_${name}}/Cargo.toml" uses REGEX "^crom_[A-Za-z0-9_]+ *=")
+    list(APPEND patched ${package})
+    _crom_interface_crate(${package} crate)
+    list(APPEND ${variable} "--config" "patch.crates-io.crom_${package}.path=\"${crate}\"")
+    file(STRINGS "${crate}/Cargo.toml" uses REGEX "^crom_[A-Za-z0-9_]+ *=")
     foreach(line ${uses})
-      string(REGEX MATCH "^crom_[A-Za-z0-9_]+" other "${line}")
-      list(APPEND pending ${other})
+      string(REGEX MATCH "^crom_([A-Za-z0-9_]+)" other "${line}")
+      list(APPEND pending ${CMAKE_MATCH_1})
     endforeach()
   endwhile()
   # Cross compiling: for the target of the other platform, linked with its compiler, and

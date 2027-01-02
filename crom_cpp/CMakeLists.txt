@@ -48,82 +48,29 @@ if(BUILD_TESTING)
 
   crom_cpp_test(test_cdr)
 
-  # crom_cpp_generate_for_tests(<target> <type>...)
-  #
-  # Only for the tests of this package: everybody else gets the types of an interface
-  # package from the package that generates them once (crom_interface_package() of
-  # crom_idl), which this package cannot depend on, because it depends on this one.
-  # Generates the C++ headers of the given types (and of every type they contain) and
-  # makes them available to <target>:
-  #
-  #   crom_cpp_generate_for_tests(my_node sensor_msgs/msg/LaserScan geometry_msgs/msg/Twist)
-  #
-  #   #include "crom/sensor_msgs/msg/laser_scan.hpp"  // struct crom::sensor_msgs::msg::LaserScan
-  #
-  # The definitions are read from the installed message packages, so those must be found
-  # (a <depend> on them in package.xml is enough).
-  function(crom_cpp_generate_for_tests target)
-    set(types ${ARGN})
-    if(NOT TARGET ${target})
-      message(FATAL_ERROR "crom_cpp_generate_for_tests: '${target}' is not a target")
-    endif()
-    if(NOT types)
-      message(FATAL_ERROR "crom_cpp_generate_for_tests(${target}): no message types given")
-    endif()
-    set(dir "${CMAKE_CURRENT_BINARY_DIR}/crom_generated/${target}")
-    # Now, so that a type that does not exist stops the configuration with its reason...
-    execute_process(
-      COMMAND ${CROM_EXECUTABLE} generate cpp --out ${dir} ${types}
-      RESULT_VARIABLE result ERROR_VARIABLE error OUTPUT_QUIET)
-    if(NOT result EQUAL 0)
-      message(FATAL_ERROR "crom_cpp_generate_for_tests(${target}): ${error}")
-    endif()
-    # ...and on every build, so that a changed definition is picked up. Unchanged headers
-    # are not rewritten, so nothing is recompiled for them.
-    add_custom_target(${target}_crom_interfaces
-      COMMAND ${CROM_EXECUTABLE} generate cpp --out ${dir} ${types} > ${dir}/generated.txt
-      COMMENT "Generating CROM message headers for ${target}"
-      VERBATIM)
-    add_dependencies(${target} ${target}_crom_interfaces)
-    get_target_property(kind ${target} TYPE)
-    if(kind STREQUAL "INTERFACE_LIBRARY")
-      target_include_directories(${target} INTERFACE "$<BUILD_INTERFACE:${dir}>")
-    else()
-      target_include_directories(${target} PRIVATE "${dir}")
-    endif()
-  endfunction()
-
   crom_cpp_test(test_api)
-  crom_cpp_generate_for_tests(test_api
-    std_msgs/msg/String sensor_msgs/msg/Image geometry_msgs/msg/PoseWithCovariance
-    rcl_interfaces/msg/ParameterDescriptor sensor_msgs/msg/NavSatStatus std_msgs/msg/Empty std_msgs/msg/ColorRGBA
-    example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci
-    std_msgs/msg/Header builtin_interfaces/msg/Duration std_msgs/msg/Int32)
+  crom_interfaces(test_api
+    std_msgs sensor_msgs geometry_msgs rcl_interfaces example_interfaces builtin_interfaces)
 
   # Without sanitizers: it replaces operator new to count what reading allocates.
   ament_add_gtest(test_no_alloc test/test_no_alloc.cpp TIMEOUT 300)
   target_link_libraries(test_no_alloc crom_cpp)
-  crom_cpp_generate_for_tests(test_no_alloc
-    std_msgs/msg/String sensor_msgs/msg/Image rcl_interfaces/msg/ListParametersResult)
+  crom_interfaces(test_no_alloc std_msgs sensor_msgs rcl_interfaces)
 
   # Linked with libcrom_watch: the allocations of its real-time steps are counted (Aud-4).
   ament_add_gtest(test_watch test/test_watch.cpp TIMEOUT 300)
   target_link_libraries(test_watch crom_cpp)
   crom_watch_allocations(test_watch)
-  crom_cpp_generate_for_tests(test_watch rcl_interfaces/msg/Log)
+  crom_interfaces(test_watch rcl_interfaces)
 
   # TF against what tf2 answers (the fixtures of crom, made by tools/tf2_fixtures.py).
   crom_cpp_test(test_tf_parity)
-  crom_cpp_generate_for_tests(test_tf_parity
-    geometry_msgs/msg/PointStamped geometry_msgs/msg/PoseStamped geometry_msgs/msg/Vector3Stamped
-    geometry_msgs/msg/QuaternionStamped geometry_msgs/msg/TransformStamped geometry_msgs/msg/WrenchStamped
-    geometry_msgs/msg/PoseWithCovarianceStamped geometry_msgs/msg/Twist)
+  crom_interfaces(test_tf_parity geometry_msgs)
   get_filename_component(tf2_fixtures "${crom_DIR}/../test/tf2_parity.txt" ABSOLUTE)
   target_compile_definitions(test_tf_parity PRIVATE "CROM_TF2_FIXTURES=\"${tf2_fixtures}\"")
 
   crom_cpp_test(test_smart_ptr)
-  crom_cpp_generate_for_tests(test_smart_ptr
-    std_msgs/msg/String example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)
+  crom_interfaces(test_smart_ptr std_msgs example_interfaces)
 
   # Every installed interface, generated and compiled, against messages serialized by ROS 2.
   set(all_dir "${CMAKE_CURRENT_BINARY_DIR}/crom_generated/all")

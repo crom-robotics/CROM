@@ -20,10 +20,10 @@ set(programs ex01_idle ex02_loop ex02_timer ex03_publisher ex04_subscriber ex05_
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   find_package(crom_cpp REQUIRED)
-  find_package(crom_ros_interfaces REQUIRED)
   foreach(program ${programs})
     add_executable(crom_${program} crom/cpp/${program}.cpp)
-    target_link_libraries(crom_${program} crom::crom crom::std_msgs crom::example_interfaces)
+    target_link_libraries(crom_${program} crom::crom)
+    crom_interfaces(crom_${program} std_msgs example_interfaces)
   endforeach()
 
   # The ROS 2 programs, where ROS 2 is there: what the CROM ones are judged against.
@@ -50,8 +50,12 @@ if(BUILD_TESTING)
     talker_listener_mailbox_chained)
   foreach(program ${manual})
     add_executable(manual_${program} manual/cpp/${program}.cpp)
-    target_link_libraries(manual_${program} crom::crom crom::std_msgs)
+    target_link_libraries(manual_${program} crom::crom)
+    crom_interfaces(manual_${program} std_msgs)
   endforeach()
+  # The types of an interface package, made where they are used (D-198).
+  ament_add_pytest_test(interfaces test/test_interfaces.py TIMEOUT 900)
+
   ament_add_pytest_test(manual test/test_manual.py TIMEOUT 300
     ENV "ACCEPTANCE_BUILD=${CMAKE_CURRENT_BINARY_DIR}")
 

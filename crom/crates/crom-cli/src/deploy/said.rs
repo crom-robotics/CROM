@@ -584,33 +584,33 @@ mod tests {
     #[test]
     fn how_far_a_step_is_goes_where_it_is_read() {
         // A program: one event, not one for each time it is told.
-        let json = told(true, Some(80), 40, at(1, "crom_idl"), true);
+        let json = told(true, Some(80), 40, at(1, "crom_cpp"), true);
         let progress: Vec<&str> = json.lines().filter(|l| l.contains("progress")).collect();
         assert_eq!(
             progress,
             [
-                r#"{"version":1,"event":"progress","n":2,"done":1,"total":4,"unit":"packages","what":"crom_idl","seconds":40,"quiet_s":0}"#
+                r#"{"version":1,"event":"progress","n":2,"done":1,"total":4,"unit":"packages","what":"crom_cpp","seconds":40,"quiet_s":0}"#
             ]
         );
         let bare = told(true, None, 40, Far { total: None, ..at(1, "") }, true);
         assert!(bare.contains(r#""done":1,"unit":"packages","seconds":40"#), "{bare}");
         // A terminal: its line, written over, and cut to its columns.
         assert_eq!(
-            told(false, Some(80), 40, at(1, "crom_idl"), true),
-            "  [2/8] building ... \r\x1b[K  [2/8] building ... 1 of 4 packages, crom_idl (25 %, 40 s)\
+            told(false, Some(80), 40, at(1, "crom_cpp"), true),
+            "  [2/8] building ... \r\x1b[K  [2/8] building ... 1 of 4 packages, crom_cpp (25 %, 40 s)\
              \r\x1b[K  [2/8] building ... built (40.0 s)\n"
         );
         assert!(told(false, Some(20), 40, at(1, "x"), true).contains("\r\x1b[K  [2/8] building ..\r"));
         // A file: a line now and then, and none in a step that is short.
         assert_eq!(
-            told(false, None, 40, at(1, "crom_idl"), true),
-            "  [2/8] building ... \n        1 of 4 packages, crom_idl (25 %, 40 s)\n        built (40.0 s)\n"
+            told(false, None, 40, at(1, "crom_cpp"), true),
+            "  [2/8] building ... \n        1 of 4 packages, crom_cpp (25 %, 40 s)\n        built (40.0 s)\n"
         );
-        assert_eq!(told(false, None, 5, at(1, "crom_idl"), true), "  [2/8] building ... built (40.0 s)\n");
+        assert_eq!(told(false, None, 5, at(1, "crom_cpp"), true), "  [2/8] building ... built (40.0 s)\n");
         // It fails: the error starts on a line of its own.
-        assert_eq!(told(false, None, 5, at(1, "crom_idl"), false), "  [2/8] building ... \n");
-        assert!(told(false, None, 40, at(1, "crom_idl"), false).ends_with("(25 %, 40 s)\n"));
-        assert!(told(false, Some(80), 40, at(1, "crom_idl"), false).ends_with("(25 %, 40 s)\n"));
+        assert_eq!(told(false, None, 5, at(1, "crom_cpp"), false), "  [2/8] building ... \n");
+        assert!(told(false, None, 40, at(1, "crom_cpp"), false).ends_with("(25 %, 40 s)\n"));
+        assert!(told(false, Some(80), 40, at(1, "crom_cpp"), false).ends_with("(25 %, 40 s)\n"));
     }
 
     #[test]

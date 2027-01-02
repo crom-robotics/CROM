@@ -18,7 +18,6 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 if(BUILD_TESTING)
   find_package(crom REQUIRED)
   find_package(crom_cpp REQUIRED)
-  find_package(crom_ros_interfaces REQUIRED)
   find_package(ament_cmake_pytest REQUIRED)
 
   # What each language dispatches on, generated from the table: a feature or a model it does
@@ -36,7 +35,8 @@ if(BUILD_TESTING)
 
   add_executable(matrix_cpp cells/cpp/matrix_cell.cpp "${generated}/matrix_table.hpp")
   target_include_directories(matrix_cpp PRIVATE "${generated}")
-  target_link_libraries(matrix_cpp crom::crom crom::std_msgs crom::example_interfaces)
+  target_link_libraries(matrix_cpp crom::crom)
+  crom_interfaces(matrix_cpp std_msgs example_interfaces)
 
   # Rust: a crate of its own against the installed CROM crates, as a user's package is.
   add_custom_command(OUTPUT "${generated}/matrix_table.rs"

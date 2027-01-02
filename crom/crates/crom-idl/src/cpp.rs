@@ -131,6 +131,11 @@ const KEYWORDS: &[&str] = &[
     "TYPE",
 ];
 
+/// The number of the layout of the generated C++ types: part of their linker names (an inline
+/// namespace), so that two libraries built with two layouts of one type do not link (D-198).
+/// It changes only when the C++ generated from an unchanged definition changes shape.
+pub const LAYOUT: u32 = 1;
+
 // A field name as a C++ identifier.
 fn ident(name: &str) -> String {
     if KEYWORDS.contains(&name) || name == "TYPE_HASH" {
@@ -536,7 +541,13 @@ impl Generator {
         for n in nested {
             let _ = writeln!(out, "#include \"{}\"", header_path(n)?);
         }
-        let _ = writeln!(out, "\nnamespace crom\n{{\nnamespace {}\n{{\nnamespace {}\n{{\n", t.package, t.kind.as_str());
+        // The layout is part of the name the linker sees, never of the one a program writes (D-198).
+        let _ = writeln!(
+            out,
+            "\nnamespace crom\n{{\nnamespace {}\n{{\nnamespace {}\n{{\ninline namespace v{LAYOUT}\n{{\n",
+            t.package,
+            t.kind.as_str()
+        );
         let _ = writeln!(out, "/// `{}`\nstruct {}\n{{", spec.name, t.name);
         let _ =
             writeln!(out, "  /// ROS 2 type name.\n  static constexpr const char * TYPE = {};", literal(&spec.name));
@@ -612,7 +623,7 @@ impl Generator {
         let _ = writeln!(out, "  bool operator!=(const {t_name} & other_) const {{return !(*this == other_);}}");
         let _ = writeln!(
             out,
-            "}};\n\n}}  // namespace {}\n}}  // namespace {}\n}}  // namespace crom\n\n#endif  // {guard}",
+            "}};\n\n}}  // namespace v{LAYOUT}\n}}  // namespace {}\n}}  // namespace {}\n}}  // namespace crom\n\n#endif  // {guard}",
             t.kind.as_str(),
             t.package
         );
@@ -808,7 +819,8 @@ mod tests {
         assert!(h.contains(
             "#include \"crom/cdr.hpp\"\n#include \"crom/a/msg/header.hpp\"\n#include \"crom/a/msg/time.hpp\"\n"
         ));
-        assert!(h.contains("namespace crom\n{\nnamespace b\n{\nnamespace msg\n{"));
+        assert!(h.contains("namespace crom\n{\nnamespace b\n{\nnamespace msg\n{\ninline namespace v1\n{"));
+        assert!(h.contains("}  // namespace v1\n}  // namespace msg\n}  // namespace b\n}  // namespace crom"));
         assert!(h.contains("struct Everything\n{"));
         assert!(h.contains("static constexpr const char * TYPE = \"b/msg/Everything\";"));
         assert!(h.contains("static constexpr const char * TYPE_HASH = \"RIHS01_"));

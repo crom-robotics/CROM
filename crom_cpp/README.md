@@ -4,8 +4,8 @@ The C++ API of CROM: header-only C++17 on the C interface of the core.
 
 ```cmake
 find_package(crom_cpp REQUIRED)
-find_package(crom_ros_interfaces REQUIRED)
-target_link_libraries(my_node crom::crom crom::std_msgs)
+target_link_libraries(my_node crom::crom)
+crom_interfaces(my_node std_msgs)   # the CROM types of std_msgs, made from the ROS 2 package
 crom_watch_allocations(my_node)   # optional: allocations in real-time steps are watched
 ```
 

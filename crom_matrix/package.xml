@@ -19,7 +19,8 @@
   <test_depend>crom_py</test_depend>
   <test_depend>crom_ada</test_depend>
   <test_depend>crom_ts</test_depend>
-  <test_depend>crom_ros_interfaces</test_depend>
+  <test_depend>std_msgs</test_depend>
+  <test_depend>example_interfaces</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

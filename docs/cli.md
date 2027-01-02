@@ -1008,8 +1008,8 @@ crom generate rust --out crom_sensor_msgs --package sensor_msgs
 
 With `--package` it writes the code of every interface of one package and only of it (for
 Rust, the whole crate `crom_<package>`), and prints the packages its types contain, so that
-the package of interfaces depends on them: what `crom_interface_package()` does for each
-`crom_<package>`. `--quiet` keeps to itself the types it skipped.
+theirs are made too: what `crom_interfaces()` and `crom_cargo_args()` run when a package is
+built. `--quiet` keeps to itself the types it skipped.
 
 ## `crom trace`
 

@@ -300,7 +300,7 @@ pub fn manifest(
         }
     }
     // The CROM macros run the crom command while building: the one of this machine.
-    let generates = ["crom", "crom_idl", "crom_cpp", "crom_py", "crom_ada"];
+    let generates = ["crom", "crom_cpp", "crom_py", "crom_ada"];
     let mut build: Vec<String> = Vec::new();
     if package.name != "crom" && package.depends.iter().any(|d| generates.contains(&d.as_str())) {
         let crom = conda_name(distro, "crom");

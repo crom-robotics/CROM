@@ -117,23 +117,23 @@ program"): `crom::rclcpp::init(argc, argv)` starts both, leaving the signals to 
 ```cmake
 find_package(crom_cpp REQUIRED)
 
-find_package(crom_ros_interfaces REQUIRED)
-
 add_executable(my_node src/my_node.cpp)
-target_link_libraries(my_node crom::crom crom::sensor_msgs crom::geometry_msgs)
+target_link_libraries(my_node crom::crom)
+crom_interfaces(my_node sensor_msgs geometry_msgs)
 ```
 
 ```xml
 <depend>crom_cpp</depend>
-<depend>crom_ros_interfaces</depend>
+<depend>sensor_msgs</depend>
+<depend>geometry_msgs</depend>
 ```
 
 ## Messages
 
-The types of the usual ROS 2 interface packages come from one package,
-[`crom_ros_interfaces`](../crom_ros_interfaces), which generates them once from the installed
-definitions: `crom::sensor_msgs`, `crom::geometry_msgs` and so on. Linking `crom::sensor_msgs`
-is all it takes. They are included and named as in ROS 2:
+A package depends on the ROS 2 interface packages it uses, as with `rclcpp`, and
+`crom_interfaces(<target> <package>...)` gives the target their CROM types: it makes them
+when the package is built, from the installed definitions, with the types they contain. They
+are included and named as in ROS 2:
 
 ```cpp
 #include "crom/sensor_msgs/msg/laser_scan.hpp"
@@ -211,13 +211,19 @@ the text of an installed type with the types it contains, as ROS 2 bags keep it,
 (`{"version":1,"interfaces":[...],"types":[...]}`): what a recorder needs. Example:
 `system_type_info_cpp`.
 
-For an interface package of your own, or a ROS 2 one that `crom_ros_interfaces` does not cover, one call does it
-(`crom_idl`):
+Any interface package works the same way, also one of your own or a driver's: it needs
+nothing for CROM, and whoever uses it names it. A package that uses its own definitions
+names itself. A library whose own headers show CROM types says `PUBLIC`, and whoever links
+it has them:
 
 ```cmake
-find_package(crom_idl REQUIRED)
-crom_interface_package(my_interfaces DEPENDS std_msgs geometry_msgs)
+crom_interfaces(my_node my_interfaces)          # another package's
+crom_interfaces(my_node ${PROJECT_NAME})        # its own msg/, srv/, action/
+crom_interfaces(my_library PUBLIC sensor_msgs)  # installed with the library
 ```
+
+A package named has to be in `package.xml`: the configuration stops otherwise, with the line
+to add.
 
 ## Components
 

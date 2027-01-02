@@ -42,8 +42,10 @@ RULES = [
     ("a file of a domain named by hand", r'shm_dir\(\)\.join\("', []),
     ("a thread of its own", r'\bthread::(Builder::new\(\)|spawn\()|\.spawn_scoped\(', ["crom-shm/src/worker.rs"]),
     ("the state of a component, by its text", r'starts_with\("stuck', []),
-    # D-194: the types of the usual ROS 2 interfaces come from crom_ros_interfaces alone.
+    # D-198: the types of an interface package are made where they are used, from the ROS 2
+    # package itself: no companion, no package of types, no macro that installs them.
     ("a companion package of ROS 2 interfaces", COMPANION, []),
+    ("a package of CROM types", r'(<\w*depend>|find_package\()\s*(crom_ros_interfaces|crom_idl)\b|crom_interface_package\(', []),
 ]
 LIST = pathlib.Path("tools/one_way.txt")
 
