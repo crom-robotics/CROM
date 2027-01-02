@@ -749,7 +749,7 @@ fn history_left_by_the_dead(base: &Path, name: &str) -> Result<bool> {
     match crate::history::HistoryReader::open(&path, false) {
         Ok(Some(history)) => Ok(!history.alive()),
         Ok(None) => Ok(false),
-        Err(Error::Io(err)) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        // Gone meanwhile: opening says so, whatever the system said (`sealed::open`).
         Err(Error::NotFound) => Ok(false),
         Err(e) => Err(e),
     }

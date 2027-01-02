@@ -1360,3 +1360,68 @@ fn a_duration_is_converted_by_the_core() {
         assert_eq!(crom_duration_ns(1.0, what.as_ptr(), null_mut()), CROM_ERR_ARGUMENT);
     }
 }
+
+// What a publisher outside CROM sent (ABI 1.15, D-197): published as it is, and what was learnt
+// of its clock is text to free, null when nothing was.
+#[test]
+fn what_came_from_outside_is_published_and_what_its_clock_taught_is_said_once() {
+    let dir = TestDir::new();
+    let component = dir.component("bridge");
+    let out = connect_out(component, "/outside", None);
+    let input = connect_in(component, "/outside");
+    let message = [&HEADER[..], b"\x05\0\0\0base\0"].concat();
+    let wall = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
+    let put = |out: *mut crom_out_t, message: &[u8], gid: u8, sent: i64| {
+        let (mut seq, mut said) = (0u64, null_mut::<c_char>());
+        let gid = [gid; 16];
+        let status = unsafe {
+            crom_out_set_outside(out, message.as_ptr(), message.len(), gid.as_ptr(), sent, &mut seq, &mut said)
+        };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        let text = (!said.is_null()).then(|| unsafe { CStr::from_ptr(said) }.to_string_lossy().into_owned());
+        unsafe { crom_string_free(said) };
+        (seq, text)
+    };
+    // A publisher whose clock is this machine's: nothing to say.
+    assert_eq!(put(out, &message, 7, wall()), (1, None));
+    assert_eq!(sample(crom_in_take, input).map(|(bytes, _)| bytes), Some(message[4..].to_vec()));
+    // One whose clock is 1.5 s behind, of a type with a header (where ROS 2 says it has one):
+    // said when it is learnt, not with every message.
+    let (topic, ty, mut stamped) = (c("/stamped"), c("std_msgs/msg/Header"), null_mut());
+    if unsafe { crom_connect_out(component, topic.as_ptr(), ty.as_ptr(), null(), &mut stamped) } == CROM_OK {
+        let said: Vec<String> = (0..40)
+            .filter_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                let sent = wall() - 1_500_000_000;
+                let stamp = sent - 10_000_000;
+                let mut header = HEADER.to_vec();
+                header.extend_from_slice(&((stamp / 1_000_000_000) as i32).to_le_bytes());
+                header.extend_from_slice(&((stamp % 1_000_000_000) as u32).to_le_bytes());
+                header.extend_from_slice(b"\x05\0\0\0base\0");
+                put(stamped, &header, 8, sent).1
+            })
+            .collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("a clock outside is") && said[0].ends_with('\n'), "{said:?}");
+    } else {
+        eprintln!("the ROS 2 messages are not installed here: a clock that is off is not tried");
+    }
+    // Every pointer is optional but the data and who sent it.
+    let gid = [9u8; 16];
+    unsafe {
+        let data = message.as_ptr();
+        assert_eq!(
+            crom_out_set_outside(out, data, message.len(), gid.as_ptr(), wall(), null_mut(), null_mut()),
+            CROM_OK
+        );
+        assert_eq!(
+            crom_out_set_outside(out, data, message.len(), null(), wall(), null_mut(), null_mut()),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(
+            crom_out_set_outside(out, null(), 0, gid.as_ptr(), wall(), null_mut(), null_mut()),
+            CROM_ERR_ARGUMENT
+        );
+        crom_component_destroy(component);
+    }
+}
