@@ -1108,6 +1108,7 @@ level is `CROM_LOG_LEVEL`).
 | `CROM_SHM_DIR` | The directory of the domain in shared memory (by default `/dev/shm/crom-<uid>-<domain>`) |
 | `CROM_ZENOH_ROUTER` | The router `cromd` reaches (`tcp/localhost:7447` by default) |
 | `CROM_AUTOSTART` | `0`: a component does not start `cromd` when there is none |
+| `CROM_CROMD` | The `cromd` program to start, when set: that file and no other (nothing is started if it is not a program). By default the one of the `crom` package of the environment (`lib/crom/cromd` under `AMENT_PREFIX_PATH` or `CONDA_PREFIX`), the one next to the program that asks, or the one in the `PATH` |
 | `CROM_ACTOR` | On behalf of whom this program acts (`crom-web:alice`): written with every change it asks for (`crom audit`), and the cause of `crom mode set`, the mark of `crom blackbox mark` and who made a release name it instead of `user@machine` |
 | `CROM_IDLE_EXIT` | Seconds without components, tools that look through it or daemons of other machines after which a `cromd` started on demand leaves (30) |
 | `CROM_STATS_PERIOD` | Seconds between the counters `cromd` prints on its output (off by default) |
