@@ -172,17 +172,17 @@ struct Source {
 // The numbers handed out as the latest value that a history did not pass yet (0: none). More
 // than one only when a history overwrote the earlier ones as it was read, drain after drain:
 // past HANDED of them the oldest is forgotten, and counted lost if its history overwrote it.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Handed([u64; HANDED]);
 
 const HANDED: usize = 4;
 
 impl Handed {
     fn add(&mut self, seq: u64) {
-        let at = self.0.iter().position(|&h| h == 0).or_else(|| (0..HANDED).min_by_key(|&i| self.0[i]));
-        if let Some(at) = at {
-            self.0[at] = seq;
-        }
+        // A free place, else that of the oldest.
+        let oldest = (0..HANDED).fold(0, |a, b| if self.0[b] < self.0[a] { b } else { a });
+        let at = self.0.iter().position(|&h| h == 0).unwrap_or(oldest);
+        self.0[at] = seq;
     }
 
     // How many of the `lost` numbers just before `seq` were handed out; forgets what the
@@ -230,6 +230,36 @@ impl Lost {
 
     fn merge(&mut self, other: Lost) {
         self.add(other.total, other.upstream);
+    }
+}
+
+#[cfg(test)]
+mod handed {
+    use super::*;
+
+    // What a history passes is forgotten, what it has not got to is kept; a fifth takes the
+    // place of the oldest, which is then counted lost.
+    #[test]
+    fn the_numbers_handed_out_are_kept_until_their_history_passes_them() {
+        let mut handed = Handed::default();
+        assert_eq!(handed.passed(5, 3), 0, "none handed out: all lost");
+        handed.add(7);
+        handed.add(9);
+        // 8 comes: 7 was lost before it but handed out; 9 is still to come.
+        assert_eq!(handed.passed(8, 1), 1);
+        assert_eq!(handed.0.iter().filter(|&&h| h != 0).collect::<Vec<_>>(), [&9]);
+        // 9 comes itself: nothing lost, and it is forgotten.
+        assert_eq!(handed.passed(9, 0), 0);
+        assert_eq!(handed, Handed::default());
+        for seq in 11..=15 {
+            handed.add(seq);
+        }
+        let mut kept = handed.0;
+        kept.sort_unstable();
+        assert_eq!(kept, [12, 13, 14, 15], "the oldest gave its place");
+        // 16 comes after five lost: four of them were handed out, 11 is counted.
+        assert_eq!(handed.passed(16, 5), 4);
+        assert_eq!(handed, Handed::default());
     }
 }
 

@@ -221,37 +221,55 @@ fn two_latest_values_taken_before_their_history_had_them_are_not_lost() {
     let slot = crom_shm::slot_name("/twice", "99-0").unwrap();
     let mut w = crom_shm::Writer::create(&t.dir, &slot, &hash.0, crom_shm::WriterConfig::new(64, 4)).unwrap();
     let history = crom_shm::HistoryWriter::create(&crom_shm::history_path(&t.dir, &slot).unwrap(), 32, 4).unwrap();
+    // Into the slot, and into its history unless held back: what to push later is returned.
     let mut publish = |n: u64, kept: bool| {
         let mut bytes = Vec::new();
         text(n).encode(&mut bytes).unwrap();
         assert_eq!(w.set(&bytes, n as i64).unwrap(), n);
         let mono = w.written_at();
         let written = crom_shm::Written { mono, meta: w.header_check(n, mono), skipped: w.skipped() };
-        if kept {
+        let push = move |history: &crom_shm::HistoryWriter| {
             history.push_checked(&bytes, n, n as i64, crom::integrity::Check::NONE, written).unwrap();
+        };
+        if kept {
+            push(&history);
         }
+        push
     };
-    publish(1, true);
+    let _ = publish(1, true);
     let mut input = c.connect_in_bytes("/twice", TEXT, Options::default()).unwrap();
     let mut got = Vec::new();
     input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
     for n in [2, 3] {
-        publish(n, false);
+        let _ = publish(n, false);
         input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
     }
     assert_eq!(got, [(1, 0), (2, 0), (3, 0)]);
     // What its history shows next comes after both: nothing was lost.
-    publish(4, true);
+    let _ = publish(4, true);
     got.clear();
     input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
     assert_eq!((got, input.lost()), (vec![(4, 0)], 0));
     // And what it really lost after them is counted whole.
-    publish(5, false);
-    publish(6, false);
-    publish(7, true);
+    let _ = publish(5, false);
+    let _ = publish(6, false);
+    let _ = publish(7, true);
     let mut got = Vec::new();
     input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
     assert_eq!((got, input.lost()), (vec![(7, 2)], 2));
+    // Two taken early again, and the history gets to the first only: it is not handed out
+    // again, and the second, still to come there, is not counted lost when it is overwritten.
+    let eighth = publish(8, false);
+    input.drain(|_, _| {}).unwrap();
+    let _ = publish(9, false);
+    input.drain(|_, _| {}).unwrap();
+    eighth(&history);
+    let mut got = Vec::new();
+    input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
+    assert_eq!(got, [], "what was handed out is not handed out again");
+    let _ = publish(10, true);
+    input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
+    assert_eq!((got, input.lost()), (vec![(10, 0)], 2));
 }
 
 #[test]
