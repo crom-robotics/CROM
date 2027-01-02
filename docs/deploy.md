@@ -618,6 +618,11 @@ they use. One deploy at a time goes to a machine.
 
 ## Starting from a robot: `crom deploy init`
 
+Complete workspaces for real robots, to read or to start from, are in
+[crom_deployments](https://github.com/crom-robotics/crom_deployments): a Unitree Go2, an
+iRobot Create 3 and a simulated Kobuki, each with its `crom.system.yaml`, its environment
+and the `.repos` file of what it builds.
+
 ```
 [pc ~/ws] $ crom deploy init --list
   kobuki       Kobuki base, a 2D lidar and EasyNav
@@ -677,7 +682,7 @@ emulated with qemu: slow, but what runs there is what an arm64 robot runs.
 the same network: its daemon reaches the Zenoh router and the ROS 2 nodes here (a
 simulator), and its sshd listens on the port given; its shared memory (4 GiB) is its own,
 as another machine's. EasyNav has a workspace that does it all with a simulated Kobuki
-(`robots/kobuki_simulation` of `crom_examples`): the robot, Gazebo, the
+(`kobuki_simulation` of [crom_deployments](https://github.com/crom-robotics/crom_deployments)): the robot, Gazebo, the
 deploy, a goal sent, and the Kobuki arriving.
 
 How much shared memory a robot needs is how much its topics take: a navigation stack takes

@@ -213,6 +213,7 @@ there is nothing to launch for it.
 | [`crom_idl`](crom_idl) | Generates the types of a package of ROS 2 interfaces, once, and installs them |
 | [`crom_ros_interfaces`](crom_ros_interfaces) | The CROM types of the usual ROS 2 interface packages (`std_msgs`, `sensor_msgs`, `geometry_msgs`...), in one package |
 | [`crom_examples`](https://github.com/crom-robotics/crom_examples) (own repository) | Small components that talk to each other and to ROS 2 nodes |
+| [`crom_deployments`](https://github.com/crom-robotics/crom_deployments) (own repository) | Workspaces that deploy a navigation system to real robots with `crom deploy`: a Unitree Go2, an iRobot Create 3, a simulated Kobuki |
 | [`crom_bench`](crom_bench) | The same publisher and subscriber as CROM components and as ROS 2 nodes, to measure |
 | [`crom_guide_test`](crom_guide_test) | Builds and runs the first package of the guide as it is written there (tests only) |
 
