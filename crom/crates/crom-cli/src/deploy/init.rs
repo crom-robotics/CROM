@@ -12,143 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `crom deploy init`: a first `crom.system.yaml` (and `pixi.toml`) for a robot, to
-//! start from. Every profile says what it assumes and what to check; `custom` is for
-//! any other robot.
+//! `crom deploy init`: a first `crom.system.yaml` (and `pixi.toml`) to start from (D-199):
+//! that of a profile found on disk (`profiles`), or the empty form, the only description
+//! this command carries: it names no robot, driver or application.
 
+use super::profiles::{self, EMPTY};
 use super::system::{System, FILE};
-use std::path::Path;
-
-/// A robot to start from.
-pub struct Profile {
-    /// Its name for `--robot`.
-    pub name: &'static str,
-    /// What it is, in one line.
-    pub about: &'static str,
-    /// Its platform when nothing is said.
-    pub platform: &'static str,
-    /// The description, with `{SSH}`, `{PLATFORM}`, `{SYSTEM}` and `{DOMAIN}` to fill.
-    pub template: &'static str,
-}
+use crom_core::settings::{self, Settings};
+use std::path::{Path, PathBuf};
 
 // Raw: the spaces that start its first line are part of it.
 const ROUTER: &str = r"      # The router of the ROS 2 nodes of the robot (rmw_zenoh), which cromd joins.
       router:
         run: ros2 run rmw_zenoh_cpp rmw_zenohd
         describe: no        # not CROM: crom check does not run it
-";
-
-const KOBUKI: &str = "\
-# Kobuki base, a 2D lidar and EasyNav on CROM, on the computer the robot carries.
-# Check the lines marked CHECK. Then: pixi lock, crom doctor, crom deploy.
-system: {SYSTEM}
-domain: {DOMAIN}
-leader: /system_node        # EasyNav is up when its system node is Active
-start_timeout: 90
-environment: robot
-# What is built here for the robot, with what it needs: EasyNav and the plugins its
-# parameters name (CHECK: those of the playground: costmaps, MPC and recovery).
-build: [easynav_system, easynav_costmap_localizer, easynav_costmap_maps_manager, easynav_costmap_planner,
-        easynav_mpc_controller, easynav_recovery]
-# What ROS 2 programs of the robot write (its driver, its lidar, RViz), outside what crom check
-# asks: CHECK the names of yours. And the topics with several writers on purpose.
-external: [/odom, /scan, /tf, /tf_static, /goal_pose, /initialpose, /maps_manager_node/costmap/incoming_map]
-multi: [/diagnostics]       # each node of EasyNav says its own
-machines:
-  robot:
-    ssh: {SSH}
-    platform: {PLATFORM}
-    clock: system
-    processes:
-{ROUTER}      # CHECK: the driver of the base. Put its sources in src/ if it is not in the
-      # environment (RoboStack); it is built here for the robot.
-      base:
-        run: ros2 launch kobuki_node kobuki_node-launch.py
-        describe: no        # not CROM: crom check does not run it
-        after: router
-        env:
-          RMW_IMPLEMENTATION: rmw_zenoh_cpp
-      # CHECK: the driver of your lidar and its port.
-      lidar:
-        run: ros2 launch sllidar_ros2 sllidar_s2_launch.py serial_port:=/dev/ttyUSB0
-        describe: no        # not CROM: crom check does not run it
-        after: router
-        env:
-          RMW_IMPLEMENTATION: rmw_zenoh_cpp
-      # CHECK: start from the parameters of the Kobuki playground of EasyNav.
-      easynav:
-        run: ros2 run easynav_system system_main --ros-args --params-file config/easynav.params.yaml
-        after: [base, lidar]
-";
-
-const CREATE3: &str = "\
-# {ABOUT}
-# The Create 3 base speaks ROS 2 over DDS (Fast DDS by default), and CROM meets ROS 2
-# over Zenoh: crom_dds_bridge (a package of CROM, in src/) passes its topics both ways.
-# Check the lines marked CHECK. Then: pixi lock, crom doctor, crom deploy.
-system: {SYSTEM}
-domain: {DOMAIN}            # CHECK: the domain of the base (its web panel says it)
-leader: /system_node
-start_timeout: 90
-environment: robot
-build: [easynav_system, easynav_costmap_localizer, easynav_costmap_maps_manager, easynav_costmap_planner,
-        easynav_mpc_controller, easynav_recovery, crom_dds_bridge]
-# What ROS 2 programs of the robot write (its driver, its lidar, RViz), outside what crom check
-# asks: CHECK the names of yours. And the topics with several writers on purpose.
-external: [/odom, /scan, /tf, /tf_static, /goal_pose, /initialpose, /maps_manager_node/costmap/incoming_map]
-multi: [/diagnostics]       # each node of EasyNav says its own
-machines:
-  robot:
-    ssh: {SSH}
-    platform: {PLATFORM}
-    clock: system           # CHECK: the computer needs NTP, or scans meet stale TF
-    processes:
-{ROUTER}      # The topics of the base, between its DDS and CROM: what it tells, to CROM;
-      # what moves it, to the base. CHECK: the RMW of the base (its web panel says it).
-      base:
-        run: ros2 run crom_dds_bridge crom_dds_bridge --to-crom /odom /tf /tf_static /imu /battery_state /hazard_detection --to-dds /cmd_vel
-        describe: no        # its topics come and go with the base: crom check does not run it
-        after: router
-        env:
-          RMW_IMPLEMENTATION: rmw_fastrtps_cpp
-{LIDAR}      # CHECK: start from the parameters of the iCreate playground of EasyNav.
-      easynav:
-        run: ros2 run easynav_system system_main --ros-args --params-file config/easynav.params.yaml
-        after: [base, lidar]
-";
-
-// Raw: the spaces that start its first line are part of it.
-const ICREATE3_LIDAR: &str = r"      # CHECK: the lidar on the Raspberry Pi (here an RPLIDAR S2) and where it is on the
-      # robot (x 0.02, z 0.22, turned half a turn).
-      lidar:
-        run: ros2 launch sllidar_ros2 sllidar_s2_launch.py serial_port:=/dev/ttyUSB0
-        describe: no        # not CROM: crom check does not run it
-        after: router
-        env:
-          RMW_IMPLEMENTATION: rmw_zenoh_cpp
-      laser_tf:
-        run: ros2 run tf2_ros static_transform_publisher --x 0.02 --z 0.22 --yaw 3.14159 --frame-id base_link --child-frame-id laser
-        describe: no        # not CROM: crom check does not run it
-        after: router
-        env:
-          RMW_IMPLEMENTATION: rmw_zenoh_cpp
-";
-
-// Raw: the spaces that start its first line are part of it.
-const TURTLEBOT4_LIDAR: &str = r"      # CHECK: the RPLIDAR of the TurtleBot 4 and its port; its description comes from the
-      # turtlebot4 packages (robot_state_publisher).
-      lidar:
-        run: ros2 launch rplidar_ros rplidar.launch.py serial_port:=/dev/RPLIDAR
-        describe: no        # not CROM: crom check does not run it
-        after: router
-        env:
-          RMW_IMPLEMENTATION: rmw_zenoh_cpp
-      description:
-        run: ros2 launch turtlebot4_description robot_description.launch.py
-        describe: no        # not CROM: crom check does not run it
-        after: router
-        env:
-          RMW_IMPLEMENTATION: rmw_zenoh_cpp
 ";
 
 const CUSTOM: &str = "\
@@ -161,7 +38,7 @@ domain: {DOMAIN}
 # leader: /my_component     # the release is good when it is Active
 start_timeout: 60
 environment: robot
-# build: [my_package]       # only these and what they need; everything by default
+{ROS}# build: [my_package]       # only these and what they need; everything by default
 machines:
   robot:
     ssh: {SSH}
@@ -174,71 +51,62 @@ machines:
         after: router
 ";
 
-/// The robots there are profiles for.
-pub const PROFILES: &[Profile] = &[
-    Profile {
-        name: "kobuki",
-        about: "Kobuki base, a 2D lidar and EasyNav",
-        platform: "linux-aarch64",
-        template: KOBUKI,
-    },
-    Profile {
-        name: "icreate3",
-        about: "iRobot Create 3 base with a Raspberry Pi, an RPLIDAR S2 and EasyNav",
-        platform: "linux-aarch64",
-        template: CREATE3,
-    },
-    Profile {
-        name: "turtlebot4",
-        about: "TurtleBot 4 (Create 3 base, Raspberry Pi 4, RPLIDAR) and EasyNav",
-        platform: "linux-aarch64",
-        template: CREATE3,
-    },
-    Profile {
-        name: "custom",
-        about: "any other robot: what runs on it is yours to write",
-        platform: "linux-64",
-        template: CUSTOM,
-    },
-];
-
-/// The description of a profile, filled in.
-pub fn description(profile: &Profile, system: &str, ssh: &str, platform: Option<&str>, domain: u32) -> String {
-    let lidar = match profile.name {
-        "icreate3" => ICREATE3_LIDAR,
-        "turtlebot4" => TURTLEBOT4_LIDAR,
-        _ => "",
-    };
-    profile
-        .template
-        .replace("{ABOUT}", profile.about)
-        .replace("{ROUTER}", ROUTER)
-        .replace("{LIDAR}", lidar)
-        .replace("{SYSTEM}", system)
-        .replace("{SSH}", ssh)
-        .replace("{PLATFORM}", platform.unwrap_or(profile.platform))
-        .replace("{DOMAIN}", &domain.to_string())
+/// What `crom deploy init` was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    /// Where to write.
+    pub dir: PathBuf,
+    /// The profile to start from (a name or a path); none, or `custom`: the empty form.
+    pub robot: Option<String>,
+    /// How the robot is reached.
+    pub ssh: String,
+    /// The name of the system.
+    pub name: Option<String>,
+    /// The platform of the robot.
+    pub platform: Option<String>,
+    /// The ROS 2 distribution of a new `pixi.toml`; none: that of the settings.
+    pub distro: Option<String>,
+    /// Write over a description that is there.
+    pub force: bool,
+    /// Look for profiles under this directory only.
+    pub from: Option<PathBuf>,
+    /// The machine of the profile that `ssh` and `platform` are of, when it has several.
+    pub target: Option<String>,
 }
 
-/// A pixi manifest with what a robot needs to run ROS 2 nodes and build the workspace.
-pub fn pixi_manifest(name: &str, distro: &str, robot: &str) -> String {
-    // The messages of the Create 3 base, which its bridge passes.
-    let extra = match robot {
-        "icreate3" | "turtlebot4" => format!("ros-{distro}-irobot-create-msgs = \"*\"\n"),
-        _ => String::new(),
+/// The empty form, filled in. `ros` are the channels of the user when they are not the
+/// defaults: written in the workspace, where a deploy reads them (D-200).
+pub fn empty(system: &str, ssh: &str, platform: Option<&str>, distro: &str, settings: &Settings) -> String {
+    let ros = if settings.set.contains(&"ros.channels") {
+        let channels: Vec<String> = settings.channels.iter().map(|c| format!("\"{c}\"")).collect();
+        format!("ros:\n  distro: {distro}\n  channels: [{}]\n", channels.join(", "))
+    } else {
+        String::new()
     };
+    CUSTOM
+        .replace("{ROUTER}", ROUTER)
+        .replace("{ROS}", &ros)
+        .replace("{SYSTEM}", system)
+        .replace("{SSH}", ssh)
+        .replace("{PLATFORM}", platform.unwrap_or("linux-64"))
+        .replace("{DOMAIN}", "0")
+}
+
+/// A pixi manifest with what a robot needs to run ROS 2 nodes and build the workspace;
+/// `channels` as a manifest lists them.
+pub fn pixi_manifest(name: &str, distro: &str, channels: &str) -> String {
     format!(
         r#"# The environment the robot runs in, packed by `crom deploy` from pixi.lock.
 [workspace]
 name = "{name}"
-channels = ["https://prefix.dev/robostack-{distro}", "conda-forge"]
+channels = [{channels}]
 platforms = ["linux-64", "linux-aarch64"]
 
 [dependencies]
 ros-{distro}-ros-base = "*"
 ros-{distro}-rmw-zenoh-cpp = "*"
-# The drivers and tools your processes run, when RoboStack has them; the others go in src/.
-{extra}
+# The drivers and tools your processes run, when the channels have them; the others go in src/.
+
 # What it takes to build the workspace on the robot: only needed with build_on: robot;
 # with here (the default) it can leave `robot` below, and the robot gets lighter.
 [feature.build.dependencies]
@@ -257,47 +125,133 @@ robot = ["build"]
     )
 }
 
-/// The distributions of RoboStack a manifest can be written for.
-pub const DISTROS: &[&str] = &["humble", "jazzy", "kilted", "rolling"];
+/// `crom deploy init --list`: the empty form and the profiles found, with where each is
+/// and where they were looked for.
+pub fn list(from: Option<&Path>, settings: &Settings) -> String {
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let roots = profiles::roots_here(from, settings);
+    listed(&roots, &here, settings.depth)
+}
 
-/// Writes `crom.system.yaml` (and `pixi.toml` if there is none) in `dir`; says what it did.
-pub fn init(
-    dir: &Path,
-    robot: &str,
-    ssh: &str,
-    system: Option<&str>,
-    platform: Option<&str>,
-    distro: &str,
-    force: bool,
-) -> Result<String, String> {
-    let profile = PROFILES.iter().find(|p| p.name == robot).ok_or_else(|| {
-        let names: Vec<&str> = PROFILES.iter().map(|p| p.name).collect();
-        format!("no profile '{robot}' (there are: {})", names.join(", "))
-    })?;
-    if !DISTROS.contains(&distro) {
-        return Err(format!("--distro: '{distro}' is not one of {}", DISTROS.join(", ")));
+/// The same, of these roots, said from `here`.
+pub fn listed(roots: &[PathBuf], here: &Path, depth: usize) -> String {
+    let (found, _) = profiles::search(roots, depth, None);
+    let labels = profiles::labels(&found, here);
+    let width = labels.iter().map(String::len).chain([EMPTY.len()]).max().unwrap_or(0).min(40);
+    let mut text = String::from("profiles for crom deploy init --robot:\n");
+    text.push_str(&format!("  {EMPTY:<width$}  the empty form: what runs on the robot is yours to write\n"));
+    for (profile, label) in found.iter().zip(&labels) {
+        let place = profiles::shown(&profile.dir, here);
+        let about = match &profile.error {
+            Some(e) => format!("does not read: {e}"),
+            None => profile.about.clone(),
+        };
+        let place = if *label == place { String::new() } else { format!("  ({place})") };
+        text.push_str(format!("  {label:<width$}  {about}{place}").trim_end());
+        text.push('\n');
     }
-    let name = system.map(str::to_string).unwrap_or_else(|| format!("{}_system", profile.name));
-    let text = description(profile, &name, ssh, platform, 0);
+    let mut looked: Vec<String> = Vec::new();
+    for root in roots {
+        let root = profiles::shown(&std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()), here);
+        if !looked.contains(&root) {
+            looked.push(root);
+        }
+    }
+    text.push_str(&format!(
+        "a profile is a directory with a {FILE}; looked for {depth} levels deep under: {}\n",
+        looked.join(", ")
+    ));
+    text
+}
+
+// The description of `profile` with what was asked set in it: those lines only.
+fn started_from(profile: &profiles::Profile, ask: &Ask) -> Result<String, String> {
+    let file = profile.dir.join(FILE);
+    let mut text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let system = System::parse(&text).map_err(|e| format!("{} does not read: {}", file.display(), e.join("; ")))?;
+    let names: Vec<&str> = system.machines.iter().map(|m| m.name.as_str()).collect();
+    let machine = match (&ask.target, names.as_slice()) {
+        (Some(target), _) if names.contains(&target.as_str()) => target.as_str(),
+        (Some(target), _) => return Err(format!("--target: no machine '{target}' in it ({})", names.join(", "))),
+        (None, [one]) => one,
+        (None, _) => {
+            return Err(format!(
+                "it has several machines ({}): say whose --ssh this is with --target",
+                names.join(", ")
+            ))
+        }
+    };
+    if let Some(name) = &ask.name {
+        text = profiles::set(&text, &["system"], name)?;
+    }
+    text = profiles::set(&text, &["machines", machine, "ssh"], &ask.ssh)?;
+    if let Some(platform) = &ask.platform {
+        text = profiles::set(&text, &["machines", machine, "platform"], platform)?;
+    }
+    Ok(text)
+}
+
+/// Writes `crom.system.yaml` (and `pixi.toml` if there is none) in `ask.dir`; says what it did.
+pub fn init(ask: &Ask, settings: &Settings) -> Result<String, String> {
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    init_from(ask, settings, &profiles::roots_here(ask.from.as_deref(), settings), &here)
+}
+
+/// The same, with the profiles of these roots, named from `here`.
+pub fn init_from(ask: &Ask, settings: &Settings, roots: &[PathBuf], here: &Path) -> Result<String, String> {
+    let distro = ask.distro.as_deref().unwrap_or(&settings.distro);
+    if !settings::is_distro(distro) {
+        return Err(format!("--distro: '{distro}' is not the name of a distribution (as jazzy, rolling)"));
+    }
+    let profile = match ask.robot.as_deref() {
+        None | Some(EMPTY) => None,
+        Some(robot) => Some(profiles::find(robot, &profiles::search(roots, settings.depth, None).0, here)?),
+    };
+    let (text, what) = match &profile {
+        Some(profile) => (started_from(profile, ask)?, format!("from {}", profile.dir.display())),
+        None => {
+            let name = ask.name.clone().unwrap_or_else(|| format!("{EMPTY}_system"));
+            (empty(&name, &ask.ssh, ask.platform.as_deref(), distro, settings), "the empty form".to_string())
+        }
+    };
     // What is written must be a description that reads.
-    System::parse(&text).map_err(|e| format!("the description would not be valid: {}", e.join("; ")))?;
-    let file = dir.join(FILE);
-    if file.exists() && !force {
+    let system = System::parse(&text).map_err(|e| format!("the description would not be valid: {}", e.join("; ")))?;
+    let file = ask.dir.join(FILE);
+    if file.exists() && !ask.force {
         return Err(format!("{} is there already: --force writes over it", file.display()));
     }
     std::fs::write(&file, &text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-    let mut said = format!("wrote {} for {} ({})\n", file.display(), profile.name, profile.about);
-    let manifest = dir.join("pixi.toml");
+    let mut said = format!("wrote {} ({what})\n", file.display());
+    let manifest = ask.dir.join("pixi.toml");
+    let theirs = profile.as_ref().map(|p| p.dir.join("pixi.toml")).filter(|m| m.is_file());
     if manifest.exists() {
         said.push_str(&format!(
-            "{} is there: its environment 'robot' needs ROS 2 and rmw_zenoh_cpp (and colcon, cmake and the \
+            "{} is there: its environment '{}' needs ROS 2 and rmw_zenoh_cpp (and colcon, cmake and the \
              compilers with build_on: robot)\n",
-            manifest.display()
+            manifest.display(),
+            system.environment
         ));
+    } else if let Some(theirs) = theirs {
+        let copy = |from: &Path, to: &Path| {
+            std::fs::copy(from, to).map(|_| ()).map_err(|e| format!("cannot write {}: {e}", to.display()))
+        };
+        copy(&theirs, &manifest)?;
+        let lock = theirs.with_file_name("pixi.lock");
+        if lock.is_file() {
+            copy(&lock, &ask.dir.join("pixi.lock"))?;
+        }
+        said.push_str(&format!("wrote {} (the environment of the profile)\n", manifest.display()));
     } else {
-        std::fs::write(&manifest, pixi_manifest(&name, distro, robot))
+        let channels = settings::channels_for(&settings.channels, distro);
+        std::fs::write(&manifest, pixi_manifest(&system.name, distro, &channels))
             .map_err(|e| format!("cannot write {}: {e}", manifest.display()))?;
-        said.push_str(&format!("wrote {} (ROS 2 {distro} from RoboStack)\n", manifest.display()));
+        said.push_str(&format!("wrote {} (ROS 2 {distro})\n", manifest.display()));
+    }
+    if let Some(profile) = &profile {
+        said.push_str(&format!(
+            "what else its workspace holds (parameters, packages, a .repos file) is in {}: not copied\n",
+            profile.dir.display()
+        ));
     }
     said.push_str("next: check the lines marked CHECK, then `pixi lock`, `crom doctor` and `crom deploy`\n");
     Ok(said)

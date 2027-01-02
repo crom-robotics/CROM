@@ -49,6 +49,7 @@ pub mod bag;
 pub mod blackbox;
 pub mod check;
 pub mod complete;
+pub mod config;
 pub mod daemon;
 pub mod deploy;
 pub mod extension;
@@ -303,6 +304,11 @@ pub enum Command {
     Deploy(deploy::Request),
     /// `security [enable | disable | status]`
     Security(security::Request),
+    /// `config [--init]`: the settings of the user (D-200).
+    Config {
+        /// Write the file, every key commented.
+        init: bool,
+    },
     /// `daemon [stop | restart | status]`
     Daemon(daemon::Request),
     /// `node list`
@@ -813,6 +819,7 @@ fn command_of(p: &grammar::Parsed<'_>) -> Result<Command, String> {
         }),
         ["daemon", ..] => Command::Daemon(daemon::from(p)?),
         ["security", ..] => Command::Security(security::from(p)?),
+        ["config"] => Command::Config { init: p.has("--init") },
         ["deploy", ..] | ["doctor"] => Command::Deploy(deploy::from(p)?),
         ["schedule", ..] => Command::Schedule(check::schedule::from(p)?),
         ["mode", ..] => Command::Mode(mode::from(p)?),

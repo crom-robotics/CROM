@@ -5,10 +5,10 @@ part is, how it works, why it was decided that way, what was considered and reje
 which rules a change must respect.
 
 **Reference commit.** This document describes CROM as of commit
-[`ec6d0ea`](https://github.com/crom-robotics/CROM/commit/ec6d0ea3fb823b9858803a1740ef50271985b606)
-of the `main` branch (`ec6d0ea3fb823b9858803a1740ef50271985b606`). To see what has changed
+[`d9a2a9a`](https://github.com/crom-robotics/CROM/commit/d9a2a9a831616058cc56304454b9f20eb95b64b2)
+of the `main` branch (`d9a2a9a831616058cc56304454b9f20eb95b64b2`). To see what has changed
 in the code since the design was last brought up to date, compare that commit with the
-current one: `git log ec6d0ea..HEAD`. Every update of this document moves this reference
+current one: `git log d9a2a9a..HEAD`. Every update of this document moves this reference
 (section 1.4).
 
 ## 1. About this document
@@ -7823,8 +7823,8 @@ known only by name. They are now part of the API in every language: `crom::Gener
 `Crom.Generic_Topics` in Ada, `connect_bytes` and `connect_out_bytes` in Rust. They carry CDR
 bytes with their header; bytes without a CDR header are rejected.
 
-The `icreate3` and `turtlebot4` profiles of `crom deploy init` use the bridge, with
-`irobot_create_msgs` in the environment.
+The `icreate3` and `turtlebot4` profiles of the repository of deployments use the bridge,
+with `irobot_create_msgs` in their environment.
 
 **Why.** The control loop that drives such a base must not cross a wireless link to reach a
 bridge on another computer, so the bridge runs on the robot's computer, next to the
@@ -14248,11 +14248,12 @@ clock between machines (D-27).
 
 `crom deploy init --ssh user@robot [--robot R] [--name N] [--platform P] [--distro D]` writes a
 first `crom.system.yaml` and, if there is none, a `pixi.toml` with ROS 2 of the given
-distribution (RoboStack), `rmw_zenoh_cpp` and what it takes to build. `--list` shows the robot
-profiles: `kobuki`, `icreate3`, `turtlebot4` and `custom`. Lines marked `CHECK` are what
-depends on the user's robot (drivers, ports, parameters). Profiles set `describe: no` on
-drivers. The Create 3 base speaks ROS 2 over DDS, so the `icreate3` and `turtlebot4` profiles
-run `crom_dds_bridge` (D-94) on the robot.
+distribution, `rmw_zenoh_cpp` and what it takes to build. Without `--robot` it writes the
+empty form; with it, the description of a profile, a directory with a `crom.system.yaml`
+found on disk, which `--list` shows (20.15). Lines marked `CHECK` are what depends on the
+user's robot (drivers, ports, parameters). A profile sets `describe: no` on drivers. A base
+that speaks ROS 2 over DDS runs `crom_dds_bridge` (D-94) on the robot, as the profiles of
+the repository of deployments do.
 
 **Why.** Most deployment failures are properties of the target (limits, lingering, space,
 clock) that are cheap to check before sending gigabytes. Profiles exist so that a user with a
@@ -14261,6 +14262,7 @@ common robot starts from something that works, not from an empty file.
 **Rules.**
 - A new requirement on the robot gets a `doctor` check with a remedy in the same change.
 - A profile contains only what is true of that robot, and marks what the user must verify.
+- The command carries no profile: only the empty form (20.15).
 
 **Status.** Implemented.
 
@@ -14608,7 +14610,7 @@ reading of each.
 
 ### 20.15 Robot profiles are read from the workspace, not compiled in (D-199)
 
-**Status.** Proposed.
+**Status.** Implemented (`crom-cli/src/deploy/profiles.rs`, `init.rs`).
 
 **The problem.** `crom deploy init --list` shows `kobuki`, `icreate3`, `turtlebot4` and
 `custom` because the `crom` command carries them: a table of profiles, the whole
@@ -14641,7 +14643,8 @@ command carries only the empty form.
    that holds the sources of CROM does not list what is inside them. `COLCON_IGNORE` does not
    hide it: it says the directory is not a package, and it is not.
 3. **Its name and what is said of it.** The name of its directory. `--list` shows the name,
-   the first comment line of its file, and its path from where the command runs. Two with one
+   the first comment line of its file (after the notice of a licence, cut to 72 characters),
+   and its path from where the command runs. Two with one
    name are both shown, and `--robot` then asks for the path; `--robot` takes a name or a
    path. A file that does not read is listed with why, and cannot be started from.
 4. **Completion.** `crom deploy init --robot <Tab>` gives the names the same search finds
@@ -14716,7 +14719,8 @@ profile in a directory.
 
 ### 20.16 The user's settings: `~/.config/crom/crom.yaml` (D-200)
 
-**Status.** Proposed.
+**Status.** Implemented (`crom-core/src/settings.rs`, `crom config`, `ros:` in
+`crom.system.yaml`).
 
 **The problem.** What `crom` takes for granted about where ROS 2 packages come from is in its
 sources: a closed list of distributions (`humble`, `jazzy`, `kilted`, `rolling`, which already
@@ -14734,8 +14738,8 @@ to, the security material). `~/crom` is another thing: the root of the releases 
 # ~/.config/crom/crom.yaml: every key is optional.
 ros:
   distro: kilted                                  # for a new pixi.toml, when --distro is not given
-  channel: "https://prefix.dev/robostack-{distro}"  # where the ROS 2 packages come from
-  package: "ros-{distro}-{package}"               # the name of a ROS package in that channel
+  # Where the ROS 2 packages come from, the first first, as pixi takes them.
+  channels: ["https://prefix.dev/robostack-{distro}", conda-forge]
 profiles:
   dirs: [~/ros/crom_deployments]                  # more places to look for robot profiles in (20.15)
   depth: 4
@@ -14756,11 +14760,13 @@ profiles:
 4. **What it decides, and what it does not.** It decides what `crom deploy init` writes in a
    new `pixi.toml` and where profiles are looked for. **It does not decide how a deployment
    that exists is built:** that is read from the workspace (its `pixi.toml` and `pixi.lock`),
-   so that two people deploying the same workspace send the same release. The channel and
-   the name of a package are therefore written by `init` into the workspace, in
-   `crom.system.yaml` (`ros: {channel:, package:}`, optional there too), and `crom deploy`
-   reads them from it; a workspace without them is read as today (the `robostack-<distro>`
-   channel of its `pixi.toml`).
+   so that two people deploying the same workspace send the same release. A workspace says
+   where its ROS 2 packages come from in its `crom.system.yaml` (`ros: {distro:, channels:}`,
+   both optional), and `crom deploy` reads them from it for the manifests it writes (where
+   the packages are built, and the environment of the robot); one that says nothing is read
+   as before: the distribution of the `robostack-<distro>` channel of its `pixi.toml`, and
+   RoboStack and conda-forge as channels. When the settings of the user name channels,
+   `init` writes that `ros:` block into the empty form, for them to travel with the workspace.
 5. **No list of distributions anywhere.** A distribution is a name put into the channel;
    `pixi lock` says whether it exists.
 
@@ -14784,6 +14790,10 @@ the user's things already are, in the format the user already writes for CROM.
   not give here.
 - *Everything in the user's file, the channel a deployment is built with included.* The same
   workspace would deploy differently for two users.
+- *The name of a ROS package in a channel as a setting (`ros-{distro}-{package}`).* It is
+  not a choice of the user: `pixi-build-ros`, which makes the packages, names them so.
+- *One channel.* A lab has its own before RoboStack, and conda-forge after: a list, in the
+  order pixi takes them.
 - *Settings by environment variable only.* Not seen, not shared, and lost with the terminal;
   the variables that exist name directories and files, and stay.
 

@@ -48,6 +48,9 @@ impl Reply {
     }
 }
 
+/// How long completion looks for robot profiles: it answers with what it found by then.
+pub const PROFILES_WITHIN: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Where the names of what lives come from (the system, or a test).
 pub trait Live {
     /// Topics of the domain, here and outside.
@@ -68,6 +71,11 @@ pub trait Live {
     fn machines(&self, file: &Path) -> Vec<(String, Vec<String>)>;
     /// The machines deployed to from this computer (`crom shell`).
     fn deployed(&self) -> Vec<String>;
+    /// What `crom deploy init --robot` takes: the profiles found (under `from` only, if
+    /// given) and the empty form (D-199).
+    fn profiles(&self, _from: Option<&Path>) -> Vec<String> {
+        Vec::new()
+    }
     /// The modes of the domain (D-105).
     fn modes(&self) -> Vec<String> {
         Vec::new()
@@ -244,6 +252,7 @@ fn kinds(kind: Kind, current: &str, c: &Context<'_>) -> Reply {
         Kind::Package => c.live.packages(),
         Kind::Machine => c.live.machines(&file()).into_iter().map(|(m, _)| m).collect(),
         Kind::Deployed => c.live.deployed(),
+        Kind::Profile => c.live.profiles((c.value_of)(&["--from"]).map(Path::new)),
         Kind::Mode => c.live.modes(),
         Kind::Frame => c.live.frames(),
         Kind::Process => {
@@ -382,6 +391,18 @@ impl Live for System {
         names
     }
 
+    // The search `--list` and `--robot` make, with a limit: a key never waits (D-199).
+    fn profiles(&self, from: Option<&Path>) -> Vec<String> {
+        use crate::deploy::profiles;
+        let settings = crom_core::settings::load().unwrap_or_default();
+        let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let until = std::time::Instant::now() + PROFILES_WITHIN;
+        let (found, _) = profiles::search(&profiles::roots_here(from, &settings), settings.depth, Some(until));
+        let mut names = vec![profiles::EMPTY.to_string()];
+        names.extend(profiles::labels(&found, &here));
+        names
+    }
+
     fn machines(&self, file: &Path) -> Vec<(String, Vec<String>)> {
         let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
         let Ok(system) = crate::deploy::system::System::parse(&text) else { return Vec::new() };
@@ -460,7 +481,13 @@ mod tests {
             s(&["geometry_msgs", "sensor_msgs", "std_msgs"])
         }
         fn deployed(&self) -> Vec<String> {
-            s(&["icreate3", "kobuki"])
+            s(&["arm", "base"])
+        }
+        fn profiles(&self, from: Option<&Path>) -> Vec<String> {
+            match from {
+                Some(from) if from == Path::new("lab") => s(&["custom", "lab_arm"]),
+                _ => s(&["custom", "arm", "src/robots/go2"]),
+            }
         }
         fn modes(&self) -> Vec<String> {
             s(&["nominal", "degraded", "safe_stop"])
@@ -473,7 +500,7 @@ mod tests {
             if file == Path::new("other.yaml") {
                 return vec![("lab".into(), s(&["camera"]))];
             }
-            vec![("kobuki".into(), s(&["driver", "easynav"])), ("laptop".into(), s(&["rviz"]))]
+            vec![("base".into(), s(&["driver", "nav"])), ("laptop".into(), s(&["rviz"]))]
         }
     }
 
@@ -509,10 +536,10 @@ mod tests {
         assert_eq!(w("topic e"), s(&["echo"]));
         assert_eq!(w("daemon "), s(&["restart", "status", "stop"]));
         // A terminal that sees a robot: the machines deployed to from here.
-        assert_eq!(w("shell "), s(&["icreate3", "kobuki"]));
-        assert_eq!(w("shell i"), s(&["icreate3"]));
-        assert_eq!(w("env k"), s(&["kobuki"]));
-        assert_eq!(w("run "), s(&["icreate3", "kobuki"]));
+        assert_eq!(w("shell "), s(&["arm", "base"]));
+        assert_eq!(w("shell a"), s(&["arm"]));
+        assert_eq!(w("env b"), s(&["base"]));
+        assert_eq!(w("run "), s(&["arm", "base"]));
         assert_eq!(w("schedule "), s(&["clear", "set"]));
         assert_eq!(w("security "), s(&["disable", "enable", "status"]));
         assert_eq!(w("clock "), s(&["--json", "pin", "unpin"]));
@@ -608,11 +635,11 @@ mod tests {
         for word in ["init", "check", "logs", "--target", "--dry-run", "--no-check", "--file"] {
             assert!(deploy.contains(&word.to_string()), "{word}: {deploy:?}");
         }
-        assert_eq!(w("deploy --target "), s(&["kobuki", "laptop"]));
-        assert_eq!(w("doctor --target k"), s(&["kobuki"]));
+        assert_eq!(w("deploy --target "), s(&["base", "laptop"]));
+        assert_eq!(w("doctor --target b"), s(&["base"]));
         assert_eq!(w("deploy --file other.yaml --target "), s(&["lab"]));
         // Of the machine given; of none when there are several and none is given.
-        assert_eq!(w("deploy logs --target kobuki "), s(&["cromd", "driver", "easynav"]));
+        assert_eq!(w("deploy logs --target base "), s(&["cromd", "driver", "nav"]));
         assert_eq!(
             w("deploy --dry-run "),
             s(&["--file", "--json", "--no-check", "--target"]),
@@ -623,9 +650,13 @@ mod tests {
         assert_eq!(w("seal --"), s(&["--machine", "--off"]));
         assert_eq!(w("deploy logs --file other.yaml "), s(&["camera", "cromd"]));
         assert_eq!(w("deploy logs "), s(&["cromd"]));
-        assert_eq!(w("deploy init --robot t"), s(&["turtlebot4"]));
+        // The robots are the profiles found: under --from when it is on the line.
+        assert_eq!(w("deploy init --robot "), s(&["arm", "custom", "src/robots/go2"]));
+        assert_eq!(w("deploy init --robot s"), s(&["src/robots/go2"]));
+        assert_eq!(w("deploy init --from lab --robot "), s(&["custom", "lab_arm"]));
+        assert_eq!(c("deploy init --from "), Reply::Dirs);
         assert_eq!(w("deploy init --platform "), s(&["linux-64", "linux-aarch64"]));
-        assert_eq!(w("deploy init --distro j"), s(&["jazzy"]));
+        assert_eq!(w("deploy init --distro j"), s(&[]), "any distribution: no list here");
     }
 
     #[test]
@@ -639,11 +670,32 @@ mod tests {
         assert!(complete(&s(&["daemon"]), 7, &Fake) == Reply::Words(s(&["restart", "status", "stop"])));
     }
 
+    // What a real search finds is what `--list` shows, and the empty form; it answers within
+    // its limit also where there is nothing.
     #[test]
-    fn the_robots_are_those_with_a_profile() {
-        let mut profiles: Vec<String> = crate::deploy::init::PROFILES.iter().map(|p| p.name.to_string()).collect();
-        profiles.sort();
-        assert_eq!(w("deploy init --robot "), profiles);
+    fn the_robots_are_the_profiles_on_disk() {
+        let dir = std::env::temp_dir().join(format!("crom-complete-profiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let make = |path: &str| {
+            let at = dir.join(path);
+            std::fs::create_dir_all(&at).unwrap();
+            let text = crate::deploy::init::empty("s", "a@b", None, "rolling", &Default::default());
+            std::fs::write(at.join(crate::deploy::system::FILE), text).unwrap();
+        };
+        make("src/robots/go2");
+        make("src/robots/arm");
+        make("other/arm");
+        let live = System { domain: None, view: std::cell::OnceCell::new() };
+        let started = std::time::Instant::now();
+        assert_eq!(live.profiles(Some(&dir.join("src"))), s(&["custom", "arm", "go2"]));
+        let real = std::fs::canonicalize(&dir).unwrap();
+        let repeated = live.profiles(Some(&dir));
+        let paths: Vec<String> =
+            ["other/arm", "src/robots/arm"].iter().map(|p| real.join(p).display().to_string()).collect();
+        assert_eq!(repeated, [vec!["custom".to_string()], paths, s(&["go2"])].concat());
+        assert_eq!(live.profiles(Some(&dir.join("nowhere"))), s(&["custom"]));
+        assert!(started.elapsed() < 3 * PROFILES_WITHIN, "a key never waits: {:?}", started.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

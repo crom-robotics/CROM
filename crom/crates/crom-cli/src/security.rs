@@ -1086,7 +1086,7 @@ mod tests {
 
     #[test]
     fn member_names() {
-        for good in ["machine", "kobuki-1", "robot.local", "a_b"] {
+        for good in ["machine", "base-1", "robot.local", "a_b"] {
             assert!(valid_member(good).is_ok(), "{good}");
         }
         for bad in ["", ".hidden", "a/b", "a b", "x\"", &"a".repeat(64)] {

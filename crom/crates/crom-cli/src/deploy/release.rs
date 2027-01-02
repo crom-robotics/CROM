@@ -380,7 +380,7 @@ pub fn solve_with(
 ) -> Result<String, String> {
     let user = std::fs::read_to_string(workspace.join("pixi.toml"))
         .map_err(|_| format!("no pixi.toml in {}", workspace.display()))?;
-    let distro = super::packages::distro_of(&user).ok_or("pixi.toml: no RoboStack channel (robostack-<distro>)")?;
+    let distro = system.ros.distro_in(&user)?;
     let explicit = super::packages::explicit_dependencies(workspace, &system.environment, &machine.platform)?;
     // The packages asked for: `ros-<distro>-<name>-<version>-<build>.conda`.
     let ours: Vec<String> = packages
@@ -394,7 +394,13 @@ pub fn solve_with(
         .collect();
     let dir = stage.join("pack").join(&machine.platform);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let manifest = super::packages::pack_manifest(&distro, &machine.platform, &stage.join("channel"), &explicit, &ours);
+    let manifest = super::packages::pack_manifest(
+        &system.ros.channels_for(&distro),
+        &machine.platform,
+        &stage.join("channel"),
+        &explicit,
+        &ours,
+    );
     let path = dir.join("pixi.toml");
     // A package built again keeps its name (its version and build do not change with its
     // sources): solved again, the lock takes its new SHA-256.

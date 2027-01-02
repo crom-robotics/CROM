@@ -166,10 +166,14 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
     let (lock, environment) = if here {
         steps.begin(&format!("building the packages here for {}", machine.platform));
         let stage = workspace.join("build/crom_deploy/packages");
-        let (packages, changed) =
-            super::packages::build_here(&system.build, workspace, &machine.platform, &stage, &mut |far| {
-                steps.far(far)
-            })?;
+        let (packages, changed) = super::packages::build_here(
+            &system.ros,
+            &system.build,
+            workspace,
+            &machine.platform,
+            &stage,
+            &mut |far| steps.far(far),
+        )?;
         if packages.is_empty() {
             steps.end("nothing to build in src/");
         } else {

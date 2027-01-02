@@ -46,6 +46,7 @@ pub mod record;
 pub mod ros_args;
 pub mod routers;
 pub mod security;
+pub mod settings;
 pub mod table;
 pub mod time;
 pub mod timeline;

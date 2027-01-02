@@ -36,6 +36,7 @@ crom daemon [status|stop|restart]      the cromd of the domain
 crom audit [--since T] [--machine M]   who did what to the running system
 crom manager                           Crom Manager, the console in a browser (see manager.md)
 crom security [enable|disable]         a secured network (mutual TLS)
+crom config [--init]                   your settings, and where each comes from
 crom completion bash|zsh|fish          the completion script of a shell
 ```
 
@@ -692,6 +693,18 @@ the file (ssh, platform, systemd services, room, clock synchronization, `/dev/sh
 limits, processors) and what to change; see
 [deploy](deploy.md#is-the-robot-ready-crom-doctor). `crom deploy` installs a system on its
 machines, as a transaction on each one: see [deploy](deploy.md).
+`crom deploy init` writes a first description: the empty form, or that of a profile, a
+directory with a `crom.system.yaml` found on disk (`--list` shows them): see
+[deploy](deploy.md#starting-from-a-robot-crom-deploy-init).
+
+## `crom config`
+
+`crom config` prints the settings of `crom` for this user and where each comes from (the
+file or the default); `crom config --init` writes the file, every key commented. The file
+is `~/.config/crom/crom.yaml` (`$XDG_CONFIG_HOME`; `CROM_CONFIG_FILE` names another), in
+YAML, optional: the distribution and the channels of a new `pixi.toml` (`ros:`), and where
+robot profiles are looked for (`profiles:`). A key it does not know is an error. See
+[deploy](deploy.md#your-settings-configcromcromyaml).
 
 ## `crom manager`
 
@@ -1105,6 +1118,7 @@ level is `CROM_LOG_LEVEL`).
 | `CROM_DESCRIBE` | Set by `crom check`: the program says what it declares and ends, without running a step |
 | `CROM_SCHEDULE` | Set by `crom deploy`: the file with the order of the activities of the machine |
 | `CROM_SECURITY_DIR` | Where the certificates and configurations of `crom security` are (`~/.config/crom/security`) |
+| `CROM_CONFIG_FILE` | The settings of the user (`~/.config/crom/crom.yaml`): see `crom config` |
 | `CROM_ROUTERS_FILE` | The machines `crom deploy` wrote down for `crom shell` (`~/.config/crom/routers`) |
 | `CROM_SSH_OPTIONS` | Options for every ssh and rsync of `crom deploy` |
 | `CROM_SHELL` | Set in a terminal of `crom shell`: the machine it reaches |

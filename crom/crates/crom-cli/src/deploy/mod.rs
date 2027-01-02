@@ -22,6 +22,7 @@ pub mod far;
 pub mod flow;
 pub mod init;
 pub mod packages;
+pub mod profiles;
 pub mod release;
 pub mod remote;
 pub mod said;
@@ -122,25 +123,14 @@ pub enum Request {
         /// Where to put it; `crom-cores/<machine>-<process>-<time>` by default.
         to: Option<PathBuf>,
     },
-    /// `deploy init --ssh S [--robot R] [--name N] [--platform P] [--distro D] [--force] [--dir D]`.
-    Init {
-        /// Where to write.
-        dir: PathBuf,
-        /// The profile.
-        robot: String,
-        /// How the robot is reached.
-        ssh: String,
-        /// The name of the system.
-        name: Option<String>,
-        /// The platform, when not the profile's.
-        platform: Option<String>,
-        /// The ROS 2 distribution of the environment.
-        distro: String,
-        /// Write over a description that is there.
-        force: bool,
+    /// `deploy init --ssh S [--robot R] [--from D] [--target M] [--name N] [--platform P] [--distro D]
+    /// [--force] [--dir D]`.
+    Init(init::Ask),
+    /// `deploy init --list [--from D]`: the profiles there are.
+    Profiles {
+        /// Look under this directory only.
+        from: Option<PathBuf>,
     },
-    /// `deploy init --list`: the profiles there are.
-    Profiles,
     /// `doctor [--target M] [--file F]`: whether the machine can take the system.
     Doctor {
         /// The description.
@@ -173,16 +163,18 @@ pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
         _ => "deploy",
     };
     Ok(match verb {
-        "init" if p.has("--list") => Request::Profiles,
-        "init" => Request::Init {
+        "init" if p.has("--list") => Request::Profiles { from: p.text("--from").map(PathBuf::from) },
+        "init" => Request::Init(init::Ask {
             dir: PathBuf::from(p.text("--dir").unwrap_or(".")),
-            robot: p.text("--robot").unwrap_or("custom").to_string(),
+            robot: p.text("--robot").map(str::to_string),
             ssh: p.text("--ssh").ok_or("init: --ssh user@robot is needed: how the robot is reached")?.to_string(),
             name: p.text("--name").map(str::to_string),
             platform: p.text("--platform").map(str::to_string),
-            distro: p.text("--distro").unwrap_or("rolling").to_string(),
+            distro: p.text("--distro").map(str::to_string),
             force: p.has("--force"),
-        },
+            from: p.text("--from").map(PathBuf::from),
+            target,
+        }),
         "check" => Request::Check { file, check: !p.has("--no-check"), json },
         "doctor" => Request::Doctor { file, target, json },
         "status" => Request::Status { file, target, json },
@@ -487,17 +479,12 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             say(out, &cores::core(&system, machine, process, to.as_deref())?);
             Ok(())
         }
-        Request::Init { dir, robot, ssh, name, platform, distro, force } => {
-            let said = init::init(dir, robot, ssh, name.as_deref(), platform.as_deref(), distro, *force)?;
-            say(out, &said);
+        Request::Init(ask) => {
+            say(out, &init::init(ask, &crom_core::settings::load()?)?);
             Ok(())
         }
-        Request::Profiles => {
-            let mut text = String::from("profiles for crom deploy init --robot:\n");
-            for p in init::PROFILES {
-                text.push_str(&format!("  {:<12} {}\n", p.name, p.about));
-            }
-            say(out, &text);
+        Request::Profiles { from } => {
+            say(out, &init::list(from.as_deref(), &crom_core::settings::load()?));
             Ok(())
         }
         Request::Doctor { file, target, json } => {

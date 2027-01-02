@@ -196,8 +196,8 @@ mod tests {
 
     #[test]
     fn the_unit_of_a_process() {
-        let deployed = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/crom-kobuki-cromd.service\n";
-        assert_eq!(service_of(deployed).as_deref(), Some("crom-kobuki-cromd.service"));
+        let deployed = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/crom-base-cromd.service\n";
+        assert_eq!(service_of(deployed).as_deref(), Some("crom-base-cromd.service"));
         let terminal = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/vte-spawn-1.scope\n";
         assert_eq!(service_of(terminal), None);
         assert_eq!(service_of("0::/user.slice/user-1000.slice/user@1000.service\n"), None);

@@ -98,6 +98,11 @@ fn run() -> Result<(), String> {
         }
         _ => {}
     }
+    // The settings are of the user, not of a domain.
+    if let Command::Config { init } = &command {
+        print!("{}", crom_cli::config::run(*init)?);
+        return Ok(());
+    }
     // Security is of the user, not of a domain; its status says what the domain's cromd does.
     if let Command::Security(request) = &command {
         let domain = Domain::from_env().ok();
@@ -202,6 +207,7 @@ fn run() -> Result<(), String> {
         Command::Help
         | Command::Deploy(_)
         | Command::Security(_)
+        | Command::Config { .. }
         | Command::Check(_)
         | Command::Shell(_)
         | Command::Env(_)

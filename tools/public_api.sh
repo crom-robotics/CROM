@@ -32,6 +32,7 @@ KEEP = {
     "crom_core::keys": "the keys of the daemons on Zenoh: crom security manages them",
     "crom_core::security": "the security of a machine: crom security and crom deploy manage it",
     "crom_core::routers": "the routers a machine reaches: crom deploy and crom shell set them",
+    "crom_core::settings": "the settings of the user: crom config shows them, crom deploy init uses them",
     "crom_core::policy": "the policy of the topics of a domain: crom check and crom deploy write it",
     "crom_core::ros_args": "the command line of a program, as crom check reads it before it runs",
     "crom_core::host": "the machine and its operator, as crom says them",

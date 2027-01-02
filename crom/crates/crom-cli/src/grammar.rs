@@ -53,6 +53,8 @@ pub enum Kind {
     Mode,
     /// A frame of the transforms (`/tf`, `/tf_static`).
     Frame,
+    /// A robot profile found on disk (`crom deploy init --robot`, D-199).
+    Profile,
     /// One of these words, and nothing else.
     Fixed(&'static [&'static str]),
     /// A file, of this extension if given.
@@ -585,8 +587,10 @@ pub static ROOT: Cmd = group(
                     &[],
                     &[
                         text(&["--ssh"], N),
-                        text(&["--robot"], Kind::Fixed(&["kobuki", "icreate3", "turtlebot4", "custom"])),
-                        text(&["--distro"], Kind::Fixed(crate::deploy::init::DISTROS)),
+                        text(&["--robot"], Kind::Profile),
+                        text(&["--from"], Kind::Dirs),
+                        text(&["--target"], N),
+                        text(&["--distro"], N),
                         text(&["--name"], N),
                         text(&["--platform"], Kind::Fixed(crate::deploy::system::PLATFORMS)),
                         text(&["--dir"], Kind::Dirs),
@@ -594,8 +598,8 @@ pub static ROOT: Cmd = group(
                         flag(&["--list"]),
                     ],
                     &[(
-                        "deploy init --ssh user@robot [--robot kobuki|icreate3|turtlebot4|custom] [--distro D] [--name N] [--platform P] [--dir D] [--force] [--list]",
-                        "a first crom.system.yaml (and pixi.toml) for a robot;\n--list says the robots there are profiles for",
+                        "deploy init --ssh user@robot [--robot R] [--from D] [--target M] [--name N] [--platform P] [--distro D] [--dir D] [--force] [--list]",
+                        "a first crom.system.yaml (and pixi.toml): the empty form, or\nthat of a profile (--robot: a directory with a\ncrom.system.yaml, by its name or its path);\n--list says those found here, in the active workspace\nand where the settings say (--from D: under D only)",
                     )],
                 ),
                 leaf(
@@ -841,14 +845,14 @@ pub static ROOT: Cmd = group(
             name: "run",
             args: &[opt("machine", Kind::Deployed)],
             raw: true,
-            help: &[("run [<machine>] -- <command>", "one command that sees it (crom run icreate3 -- rviz2)")],
+            help: &[("run [<machine>] -- <command>", "one command that sees it (crom run robot -- rviz2)")],
             ..NONE
         },
         leaf(
             "env",
             &[opt("machine", Kind::Deployed)],
             &[],
-            &[("env [<machine>]", "the same variables, for eval \"$(crom env icreate3)\"")],
+            &[("env [<machine>]", "the same variables, for eval \"$(crom env robot)\"")],
         ),
         Cmd {
             name: "daemon",
@@ -873,6 +877,15 @@ pub static ROOT: Cmd = group(
                 leaf("zsh", &[], &[], &[]),
                 leaf("fish", &[], &[], &[]),
             ],
+        ),
+        leaf(
+            "config",
+            &[],
+            &[flag(&["--init"])],
+            &[(
+                "config [--init]",
+                "the settings of crom for this user (where ROS 2 packages\ncome from, where robot profiles are looked for) and where\neach comes from; --init writes the file, every key commented",
+            )],
         ),
         Cmd {
             name: "security",

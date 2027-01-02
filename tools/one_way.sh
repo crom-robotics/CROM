@@ -45,6 +45,9 @@ RULES = [
     # D-198: the types of an interface package are made where they are used, from the ROS 2
     # package itself: no companion, no package of types, no macro that installs them.
     ("a companion package of ROS 2 interfaces", COMPANION, []),
+    # D-199: a robot is a directory with a crom.system.yaml, found on disk; the sources of
+    # crom name no robot, driver or application.
+    ("a robot, a driver or an application named in the sources", r'(?i)easynav|kobuki|icreate|turtlebot|irobot', []),
     ("a package of CROM types", r'(<\w*depend>|find_package\()\s*(crom_ros_interfaces|crom_idl)\b|crom_interface_package\(', []),
 ]
 LIST = pathlib.Path("tools/one_way.txt")

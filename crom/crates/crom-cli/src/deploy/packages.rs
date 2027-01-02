@@ -40,7 +40,7 @@ pub struct Package {
 }
 
 // What is not looked into for packages: what tools make, and what says to be left alone.
-const SKIPPED: &[&str] = &["build", "install", "log", "target", ".git", ".pixi", "node_modules"];
+pub(crate) const SKIPPED: &[&str] = &["build", "install", "log", "target", ".git", ".pixi", "node_modules"];
 
 /// The packages under `src`, as colcon finds them: a directory with a `package.xml` is a
 /// package (and nothing below it is looked at); one with `COLCON_IGNORE` is not looked at.
@@ -336,12 +336,12 @@ pub fn manifest(
 }
 
 /// The pixi workspace the packages are built in: the channels of the workspace of the user.
-pub fn workspace_manifest(distro: &str) -> String {
+pub fn workspace_manifest(channels: &str) -> String {
     format!(
         "# Written by crom deploy: where the packages of the workspace are built for the robot.\n\
          [workspace]\n\
          name = \"crom-deploy-packages\"\n\
-         channels = [\"https://prefix.dev/robostack-{distro}\", \"conda-forge\"]\n\
+         channels = [{channels}]\n\
          platforms = [\"linux-64\", \"linux-aarch64\"]\n\
          preview = [\"pixi-build\"]\n"
     )
@@ -434,6 +434,7 @@ fn tool(
 /// need) as conda packages for `platform`, in `stage`; returns the package files. What did
 /// not change is not built again. `tell` is told how far it is, by packages.
 pub fn build_here(
+    ros: &super::system::Ros,
     system_build: &[String],
     workspace: &Path,
     platform: &str,
@@ -442,8 +443,7 @@ pub fn build_here(
 ) -> Result<(Vec<PathBuf>, usize), String> {
     let user_manifest = std::fs::read_to_string(workspace.join("pixi.toml"))
         .map_err(|_| format!("no pixi.toml in {}", workspace.display()))?;
-    let distro = distro_of(&user_manifest)
-        .ok_or("pixi.toml: no RoboStack channel (robostack-<distro>) to build ROS packages with")?;
+    let distro = ros.distro_in(&user_manifest)?;
     let pins = build_pins(&user_manifest);
     let src = workspace.join("src");
     // Nothing to build: the environment goes as it is.
@@ -463,7 +463,7 @@ pub fn build_here(
         }
         Ok(())
     };
-    write(&stage.join("pixi.toml"), &workspace_manifest(&distro))?;
+    write(&stage.join("pixi.toml"), &workspace_manifest(&ros.channels_for(&distro)))?;
     // What changed since the last build, and what depends on it: built again. The cache of
     // pixi does not see every file of a package.
     let hashes = stage.join("sources").join(platform);
@@ -589,7 +589,7 @@ fn parse_list(json: &str) -> Vec<(String, String)> {
 /// The pixi workspace the environment of the robot is packed from: the packages built here
 /// (from their own channel) and what the user asked for, at the versions of their lock.
 pub fn pack_manifest(
-    distro: &str,
+    channels: &str,
     platform: &str,
     channel: &Path,
     explicit: &[(String, String)],
@@ -601,7 +601,7 @@ pub fn pack_manifest(
         "# Written by crom deploy: the environment of the robot, with the packages built here.\n\
          [workspace]\n\
          name = \"crom-deploy-robot\"\n\
-         channels = [{local}\"https://prefix.dev/robostack-{distro}\", \"conda-forge\"]\n\
+         channels = [{local}{channels}]\n\
          platforms = [\"{platform}\"]\n\
          \n\
          [dependencies]\n"

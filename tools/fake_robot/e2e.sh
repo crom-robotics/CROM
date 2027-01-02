@@ -89,7 +89,14 @@ machines:
 EOF
 }
 
-good > crom.system.yaml
+# The description starts from a profile: a directory with a crom.system.yaml, found on disk
+# (D-199); only how this robot is reached is set in it.
+mkdir -p profiles/fake
+good | sed "s/crom@localhost:$PORT/someone@elsewhere/" > profiles/fake/crom.system.yaml
+deadline 30 "$CROM" deploy init --list --from profiles > profiles.txt 2>&1
+check "a profile in a directory is listed" grep -q "^  fake " profiles.txt
+deadline 30 "$CROM" deploy init --from profiles --robot fake --ssh "crom@localhost:$PORT" --force > init.log 2>&1
+check "init starts from it, with how this robot is reached" diff <(good) crom.system.yaml
 check "the description reads" deadline 30 "$CROM" deploy check
 check "the machine is ready" deadline 60 "$CROM" doctor
 deadline 3600 "$CROM" deploy > deploy1.log 2>&1

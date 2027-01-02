@@ -6,7 +6,7 @@ the release before if the new one does not come up. `[pc ~/ws]` before a command
 on your computer in the directory `~/ws`, the workspace; `[robot ~]`, on the robot's.
 
 ```
-[pc ~/ws] $ crom deploy init --robot kobuki --ssh ir@192.168.1.56     # a first crom.system.yaml and pixi.toml
+[pc ~/ws] $ crom deploy init --ssh ir@192.168.1.56                    # a first crom.system.yaml and pixi.toml
 [pc ~/ws] $ pixi lock                                                  # the environment the robot gets
 [pc ~/ws] $ crom doctor                                                # can the robot take it? what to change
 [pc ~/ws] $ crom deploy                                                # send, build, start, check
@@ -57,6 +57,7 @@ start_timeout: 90           # ...within this many seconds (60 by default)
 environment: robot          # the pixi environment packed for the robot (default: default)
 build: [easynav_system, easynav_costmap_localizer, easynav_costmap_planner, easynav_mpc_controller]  # with what they need; all by default
 build_on: here              # here (the default) or robot: see below
+# ros: {distro: kilted, channels: [...]}   # where its ROS 2 packages come from, if not RoboStack (see "Your settings")
 security: off               # on: mutual TLS for the router, ROS 2 nodes and cromd (below)
 machines:
   kobuki:
@@ -618,30 +619,104 @@ they use. One deploy at a time goes to a machine.
 
 ## Starting from a robot: `crom deploy init`
 
-Complete workspaces for real robots, to read or to start from, are in
-[crom_deployments](https://github.com/crom-robotics/crom_deployments): a Unitree Go2, an
-iRobot Create 3 and a simulated Kobuki, each with its `crom.system.yaml`, its environment
-and the `.repos` file of what it builds.
+`crom deploy init` writes a first `crom.system.yaml` and, if there is none, a `pixi.toml`.
+Without `--robot` it writes the empty form: a router, one process to fill in, and an
+environment with ROS 2 and `rmw_zenoh_cpp`.
+
+```
+[pc ~/ws] $ crom deploy init --ssh crom@192.168.1.10 --name my_robot --platform linux-aarch64
+wrote ./crom.system.yaml (the empty form)
+wrote ./pixi.toml (ROS 2 rolling)
+next: check the lines marked CHECK, then `pixi lock`, `crom doctor` and `crom deploy`
+```
+
+### Profiles: start from a system that is described
+
+A **profile** is a directory that holds a `crom.system.yaml`: any described system is
+something to start from. `crom` carries no list of robots; it finds the profiles on disk:
 
 ```
 [pc ~/ws] $ crom deploy init --list
-  kobuki       Kobuki base, a 2D lidar and EasyNav
-  icreate3     iRobot Create 3 base with a Raspberry Pi, an RPLIDAR S2 and EasyNav
-  turtlebot4   TurtleBot 4 (Create 3 base, Raspberry Pi 4, RPLIDAR) and EasyNav
-  custom       any other robot: what runs on it is yours to write
-[pc ~/ws] $ crom deploy init --robot icreate3 --ssh ir@192.168.1.56 --distro kilted
+profiles for crom deploy init --robot:
+  custom    the empty form: what runs on the robot is yours to write
+  go2       EasyNav on CROM in a Unitree Go2 EDU with a Hesai XT16 lidar on its back...  (src/crom_deployments/go2)
+  icreate3  EasyNav on CROM in an iRobot Create 3 base with a Raspberry Pi 4 and an...  (src/crom_deployments/icreate3)
+a profile is a directory with a crom.system.yaml; looked for 4 levels deep under: .
+[pc ~/ws] $ crom deploy init --robot go2 --ssh unitree@go2 --dir ~/go2_ws
+wrote /home/me/go2_ws/crom.system.yaml (from /home/me/ws/src/crom_deployments/go2)
+wrote /home/me/go2_ws/pixi.toml (the environment of the profile)
+what else its workspace holds (parameters, packages, a .repos file) is in /home/me/ws/src/crom_deployments/go2: not copied
 ```
 
-It writes `crom.system.yaml` for the robot and, if there is none, a `pixi.toml` with ROS 2
-of the distribution given (RoboStack), `rmw_zenoh_cpp` and what it takes to build.
-The lines marked `CHECK` are what depends on your robot: drivers, ports, parameters. A
-driver that RoboStack does not have goes in `src/` and is built here for the robot.
+- **Where they are looked for.** Under the directory the command runs in, under the
+  workspace that is active (the one whose `install/setup.bash` was sourced), and under the
+  directories your settings name (`profiles: dirs:`, below). `--from <dir>` looks only there.
+  Four levels deep, links not followed, and nothing below a profile: a deployment that holds
+  sources does not list the descriptions inside them.
+- **Its name** is the name of its directory, and what is said of it is the first comment
+  line of its file. Two with one name are listed by their paths; `--robot` takes a name or
+  a path (any directory with a `crom.system.yaml`, listed or not).
+- **What is written.** The `crom.system.yaml` of the profile, and its `pixi.toml` and
+  `pixi.lock` if the directory written to has no `pixi.toml`. `--ssh`, `--name` and
+  `--platform` replace those three lines (`--target M` says which machine, when the profile
+  has several); everything else, comments included, is the profile's. Its parameters,
+  packages and `.repos` file are not copied: the command says where they are.
+- **Completion.** `crom deploy init --robot <Tab>` offers the same names, found as you
+  press the key (within 0.3 s: it answers with what it found by then).
 
-The Create 3 base (iCreate 3, TurtleBot 4) speaks ROS 2 over DDS, and CROM meets ROS 2
-over Zenoh: their profiles run `crom_dds_bridge`, a package of CROM, which passes the topics
-of the base to CROM (`/odom`, `/tf`, `/tf_static`, `/imu`...) and `/cmd_vel` back, on the
-robot itself. `zenoh-bridge-ros2dds` does not do: what it puts in Zenoh is not named as
-`rmw_zenoh` names it, so neither `cromd` nor the nodes of `rmw_zenoh` would see it.
+Complete workspaces for real robots are in
+[crom_deployments](https://github.com/crom-robotics/crom_deployments): a Unitree Go2, an
+iRobot Create 3, a TurtleBot 4, a Kobuki and a simulated Kobuki, each with its
+`crom.system.yaml`, its environment and the `.repos` file of what it builds. Clone it next
+to your workspaces and name it in your settings (or with `--from`), and `--list` shows
+them. A profile of your own is a directory you make.
+
+The lines marked `CHECK` in a profile are what depends on your robot: drivers, ports,
+parameters. A driver the channels do not have goes in `src/` and is built here for the robot.
+
+### Your settings: `~/.config/crom/crom.yaml`
+
+What is yours to say for every workspace goes in one optional file (`$XDG_CONFIG_HOME/crom/crom.yaml`;
+`CROM_CONFIG_FILE` names another). Every key is optional, and a key that is not known is an
+error that says its line:
+
+```yaml
+ros:
+  distro: kilted              # for a new pixi.toml, when --distro is not given (rolling)
+  # Where the ROS 2 packages come from, the first first; {distro} is the distribution.
+  channels: ["https://prefix.dev/robostack-{distro}", conda-forge]
+profiles:
+  dirs: [~/ros/crom_deployments]   # more places to look for profiles in
+  depth: 4                         # how deep below a directory
+```
+
+```
+[pc ~] $ crom config            # what is in force, and where each value comes from
+settings: /home/me/.config/crom/crom.yaml
+  ros.distro      kilted  (the file)
+  ros.channels    https://prefix.dev/robostack-{distro}, conda-forge  (default)
+  profiles.dirs   ~/ros/crom_deployments  (the file)
+  profiles.depth  4  (default)
+[pc ~] $ crom config --init     # writes the file, every key commented
+```
+
+`crom` has no list of distributions: `--distro` and `ros: distro:` take any name, and
+`pixi lock` says whether the channels have it.
+
+**Your settings never change what a described workspace deploys.** They decide what `init`
+writes in a new `pixi.toml` and where profiles are looked for. What a deploy builds with is
+read from the workspace, so that whoever deploys it sends the same release: the distribution
+is that of the `robostack-<distro>` channel of its `pixi.toml`, and the channels are RoboStack's
+and conda-forge, unless its `crom.system.yaml` says otherwise:
+
+```yaml
+ros:
+  distro: kilted
+  channels: ["https://lab.example/ros-{distro}", "https://prefix.dev/robostack-{distro}", conda-forge]
+```
+
+When your settings name channels, `crom deploy init` writes that `ros:` block into the
+description of the empty form, for them to travel with the workspace.
 
 ### Hardware that speaks only DDS: `crom_dds_bridge`
 
@@ -672,7 +747,7 @@ that does not come up after it, and rolls back by hand, checking each step:
 [pc ~/crom_ws/src/CROM] $ tools/fake_robot/start.sh fake_key.pub 2222
 [pc ~/crom_ws/src/CROM] $ export CROM_SSH_OPTIONS="-i $PWD/fake_key"      # extra ssh options for crom
 [pc ~/crom_ws/src/CROM] $ cd ~/ws
-[pc ~/ws] $ crom deploy init --robot custom --ssh crom@localhost:2222 --platform linux-64
+[pc ~/ws] $ crom deploy init --ssh crom@localhost:2222 --platform linux-64
 ```
 
 `FAKE_ROBOT_PLATFORM=linux/arm64 start.sh ...` makes it an arm64 machine (a Raspberry Pi),
@@ -692,8 +767,9 @@ topic cannot be made, with what was needed.
 ## Commands
 
 ```
-crom deploy init --ssh user@robot [--robot R] [--name N] [--platform P] [--distro D] [--force] [--dir D]
-crom deploy init --list
+crom deploy init --ssh user@robot [--robot R] [--from D] [--target M] [--name N] [--platform P] [--distro D] [--force] [--dir D]
+crom deploy init --list [--from D]
+crom config [--init]
 crom deploy check [--no-check] [--file F] [--json]
 crom doctor [--target M] [--file F] [--json]
 crom deploy [--target M] [--dry-run] [--no-check] [--file F] [--json]

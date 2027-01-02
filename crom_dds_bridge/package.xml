@@ -3,7 +3,7 @@
 <package format="3">
   <name>crom_dds_bridge</name>
   <version>0.0.1</version>
-  <description>Topics between ROS 2 over DDS and CROM, in one process: for hardware whose driver speaks only DDS, such as the iRobot Create 3 base.</description>
+  <description>Topics between ROS 2 over DDS and CROM, in one process: for hardware whose driver speaks only DDS (the base of a robot, a sensor).</description>
   <maintainer email="fmrico@gmail.com">Francisco Martín Rico</maintainer>
   <license>Apache-2.0</license>
   <author email="fmrico@gmail.com">Francisco Martín Rico</author>

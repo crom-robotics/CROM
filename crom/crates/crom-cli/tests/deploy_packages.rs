@@ -183,8 +183,8 @@ fn the_manifest_each_package_is_built_with() {
     assert!(!manifest(&msgs, "jazzy", &siblings, None, &[]).contains("EXTRA_CMAKE_ARGS"));
     assert!(!manifest(&app, "jazzy", &siblings, Some("linux-aarch64"), &[]).contains("cross-python"));
     assert!(
-        workspace_manifest("kilted").contains("robostack-kilted")
-            && workspace_manifest("kilted").contains("pixi-build")
+        workspace_manifest("\"a\", \"b\"").contains("channels = [\"a\", \"b\"]")
+            && workspace_manifest("\"a\"").contains("pixi-build")
     );
 }
 
@@ -202,7 +202,8 @@ fn names_distros_and_lists() {
         ("ros-jazzy-crom".to_string(), "0.0.1".to_string()),
     ];
     let ours = vec!["ros-jazzy-crom".to_string(), "ros-jazzy-my-app".to_string()];
-    let m = pack_manifest("jazzy", "linux-aarch64", Path::new("/ws/build/channel"), &explicit, &ours);
+    let channels = "\"https://prefix.dev/robostack-jazzy\", \"conda-forge\"";
+    let m = pack_manifest(channels, "linux-aarch64", Path::new("/ws/build/channel"), &explicit, &ours);
     assert!(
         m.contains(
             "channels = [\"file:///ws/build/channel\", \"https://prefix.dev/robostack-jazzy\", \"conda-forge\"]"
@@ -211,7 +212,7 @@ fn names_distros_and_lists() {
     );
     assert!(m.contains("platforms = [\"linux-aarch64\"]"));
     // Nothing built here: no channel of ours, which would be empty.
-    let plain = pack_manifest("jazzy", "linux-aarch64", Path::new("/ws/build/channel"), &explicit, &[]);
+    let plain = pack_manifest(channels, "linux-aarch64", Path::new("/ws/build/channel"), &explicit, &[]);
     assert!(plain.contains("channels = [\"https://prefix.dev/robostack-jazzy\", \"conda-forge\"]"), "{plain}");
     assert!(plain.contains("ros-jazzy-crom = \"==0.0.1\""), "{plain}");
     assert!(m.contains("ros-jazzy-ros-base = \"==0.11.0\""), "what the user asked for, as locked: {m}");

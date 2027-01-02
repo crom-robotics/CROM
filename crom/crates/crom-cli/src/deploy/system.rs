@@ -42,6 +42,8 @@ pub struct System {
     /// Where they are built: `here` (the default: as conda packages for the platform of the
     /// robot, which only unpacks them) or `robot` (there, with colcon: what changed builds fast).
     pub build_on: String,
+    /// Where its ROS 2 packages come from, when it says so (D-200).
+    pub ros: Ros,
     /// Mutual TLS between the router, the ROS 2 nodes and cromd of every machine (`crom
     /// security`): deploy brings each machine its certificate, and every process its variables.
     pub security: bool,
@@ -304,6 +306,50 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// Where the ROS 2 packages of a system come from (`ros:`, D-200): in the workspace, so that
+/// whoever deploys it sends the same release. What it does not say is read as before it
+/// could: the `robostack-<distro>` channel of its `pixi.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ros {
+    /// Its ROS 2 distribution.
+    pub distro: Option<String>,
+    /// Its channels, first first; `{distro}` is the distribution. None: the defaults.
+    pub channels: Vec<String>,
+}
+
+impl Ros {
+    fn parse(node: &Yaml, errors: &mut Vec<String>) -> Ros {
+        let Some(f) = Fields::new("ros", node, &["distro", "channels"], errors) else { return Ros::default() };
+        let distro = f.scalar("distro", errors);
+        if let Some(d) = distro.as_deref().filter(|d| !crom_core::settings::is_distro(d)) {
+            errors.push(format!("ros.distro: '{d}' is not the name of a distribution (as jazzy, rolling)"));
+        }
+        let channels = f.list("channels", errors);
+        if let Some(bad) = channels.iter().find(|c| !crom_core::settings::is_channel(c)) {
+            errors.push(format!("ros.channels: '{bad}' is not a channel"));
+        }
+        Ros { distro, channels }
+    }
+
+    /// Its distribution: the one it says, else that of the RoboStack channel of `manifest`
+    /// (the `pixi.toml` of the workspace).
+    pub fn distro_in(&self, manifest: &str) -> Result<String, String> {
+        self.distro.clone().or_else(|| super::packages::distro_of(manifest)).ok_or_else(|| {
+            "no ROS 2 distribution: say `ros: {distro: <name>}` in crom.system.yaml, or use a              robostack-<distro> channel in pixi.toml"
+                .to_string()
+        })
+    }
+
+    /// Its channels for `distro`, as a manifest of pixi lists them.
+    pub fn channels_for(&self, distro: &str) -> String {
+        if self.channels.is_empty() {
+            let defaults: Vec<String> = crom_core::settings::CHANNELS.iter().map(|c| c.to_string()).collect();
+            return crom_core::settings::channels_for(&defaults, distro);
+        }
+        crom_core::settings::channels_for(&self.channels, distro)
+    }
+}
+
 impl System {
     /// The system `text` describes, or every mistake in it.
     pub fn parse(text: &str) -> Result<System, Vec<String>> {
@@ -317,6 +363,7 @@ impl System {
             "environment",
             "build",
             "build_on",
+            "ros",
             "security",
             "access",
             "machines",
@@ -354,6 +401,7 @@ impl System {
         if !["robot", "here"].contains(&build_on.as_str()) {
             errors.push(format!("build_on: '{build_on}' is not robot or here"));
         }
+        let ros = f.map.get("ros").map(|node| Ros::parse(node, &mut errors)).unwrap_or_default();
         let security = f.flag("security", &mut errors).unwrap_or(false);
         let mut access = crate::access::Access::new();
         match f.map.get("access") {
@@ -495,6 +543,7 @@ impl System {
             environment,
             build,
             build_on,
+            ros,
             security,
             access,
             machines,
